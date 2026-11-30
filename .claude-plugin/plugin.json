@@ -1,0 +1,13 @@
+{
+  "name": "t4hd3r",
+  "version": "1.2.0",
+  "description": "Five last-mile engineering skills: cross-agent handoff, optical UI polish, zero-code black-box audits, safe PR publishing, and atomic shipping.",
+  "author": {
+    "name": "T4HD3R",
+    "url": "https://github.com/T4HD3R"
+  },
+  "homepage": "https://github.com/T4HD3R/skills",
+  "repository": "https://github.com/T4HD3R/skills",
+  "license": "MIT",
+  "skills": "./skills"
+}

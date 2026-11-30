@@ -1,0 +1,23 @@
+{
+  "$schema": "https://skills.sh/schemas/skills.sh.schema.json",
+  "notGrouped": "bottom",
+  "groupings": [
+    {
+      "title": "Handoff & Delivery",
+      "description": "Zero-pollution cross-agent handoff, safe rebase preflight & PR publishing, and atomic multi-worktree shipping.",
+      "skills": [
+        "another-guy",
+        "create-pull-request",
+        "ship-it"
+      ]
+    },
+    {
+      "title": "UI Polish & Black-Box Audits",
+      "description": "Optical alignment with browser DOM measurements and zero-code 90-second live-stack user audits.",
+      "skills": [
+        "polish-my-product",
+        "johndoe-audit"
+      ]
+    }
+  ]
+}

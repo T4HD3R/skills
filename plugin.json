@@ -1,0 +1,14 @@
+{
+  "name": "t4hd3r",
+  "version": "1.2.0",
+  "description": "Five last-mile engineering skills for Agent Skills harnesses.",
+  "author": {
+    "name": "T4HD3R",
+    "url": "https://github.com/T4HD3R"
+  },
+  "homepage": "https://github.com/T4HD3R/skills",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/T4HD3R/skills"
+  }
+}

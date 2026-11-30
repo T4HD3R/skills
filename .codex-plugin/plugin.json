@@ -1,0 +1,41 @@
+{
+  "name": "t4hd3r",
+  "version": "1.2.0",
+  "description": "Five focused engineering skills for the last mile after the first draft: cross-agent handoff, optical UI polish, zero-code black-box audits, safe PR publishing, and atomic shipping.",
+  "author": {
+    "name": "T4HD3R",
+    "url": "https://github.com/T4HD3R"
+  },
+  "homepage": "https://github.com/T4HD3R/skills",
+  "repository": "https://github.com/T4HD3R/skills",
+  "license": "MIT",
+  "keywords": [
+    "agent-skills",
+    "last-mile",
+    "handoff",
+    "ui-polish",
+    "optical-alignment",
+    "black-box-audit",
+    "pull-request",
+    "ship-it",
+    "worktree"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Last-Mile Skills",
+    "shortDescription": "Five last-mile skills: cross-agent handoff, optical UI polish, 90-second black-box audits, safe PRs, and atomic merges.",
+    "longDescription": "Focused engineering skills for the stretch after the first draft is done: another-guy (zero-pollution .git handoff, redacted session pickup, and skeptical takeover), polish-my-product (optical alignment, plain copy, and browser DOM ruler), johndoe-audit (90-second zero-code live-stack audit), create-pull-request (isolated rebase preflight, tiered review triage, and safe PR updates), and ship-it (multi-worktree guard, atomic commits, and clean merge).",
+    "developerName": "T4HD3R",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Write"
+    ],
+    "websiteURL": "https://github.com/T4HD3R/skills",
+    "defaultPrompt": [
+      "Pick up my last session on this repo and fact-check what was actually done",
+      "Polish this page with the DOM ruler and run a 90-second black-box audit before I ship",
+      "Slice clean atomic commits, preflight rebase, and open a reviewer-ready PR"
+    ]
+  }
+}
