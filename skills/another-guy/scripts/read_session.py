@@ -1,0 +1,602 @@
+#!/usr/bin/env python3
+"""Harness-agnostic relay path resolver and cross-agent session digest extractor.
+
+Supports Claude Code, OpenAI Codex CLI, Antigravity, and generic fallback files.
+Stdlib-only Python 3.9+, safe on Windows, macOS, and Linux.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
+
+# Redact common tokens, API keys, passwords, and private keys before surfacing text.
+SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
+        "[REDACTED_PRIVATE_KEY]",
+    ),
+    (re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}"), "Bearer [REDACTED]"),
+    (re.compile(r"\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}"), "[REDACTED_KEY]"),
+    (re.compile(r"\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{16,}"), "[REDACTED_GH_TOKEN]"),
+    (re.compile(r"\b(?:cfut|creem_(?:test|live)|uk\d+|crsr)_[A-Za-z0-9_-]{12,}"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\b\d{8,11}:AA[A-Za-z0-9_-]{28,}\b"), "[REDACTED_BOT_TOKEN]"),
+    (
+        re.compile(
+            r"(?i)\b(password|passwd|secret|api_key|apikey|access_token|refresh_token|gitea_token)"
+            r"(\s*[:=]\s*['\"]?)([^\s'\",;}{]{8,})(['\"]?)"
+        ),
+        r"\1\2[REDACTED]\4",
+    ),
+]
+
+CODEX_BOILERPLATE_PREFIXES = (
+    "# AGENTS.md instructions",
+    "<INSTRUCTIONS>",
+    "<environment_context>",
+    "<permissions instructions>",
+    "<collaboration_mode>",
+    "<user_instructions>",
+    "<!-- magpie:begin",
+)
+
+
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="replace")
+
+
+def redact_secrets(text: str) -> str:
+    out = text
+    for pat, repl in SECRET_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
+
+
+def normalize_path_str(raw: str) -> str:
+    """Normalize Windows, POSIX, and WSL paths for cross-environment cwd matching."""
+    s = raw.strip().replace("\\", "/")
+    wsl_match = re.match(r"^/mnt/([a-zA-Z])/(.*)$", s)
+    if wsl_match:
+        s = f"{wsl_match.group(1).lower()}:/{wsl_match.group(2)}"
+    return s.rstrip("/").lower()
+
+
+def paths_match(candidate: str, target_norm: str) -> bool:
+    if not target_norm:
+        return True
+    if not candidate:
+        return False
+    cand = normalize_path_str(candidate)
+    return cand == target_norm or cand.startswith(target_norm + "/") or target_norm.startswith(cand + "/")
+
+
+def resolve_relay_path(repo_dir: str) -> dict[str, Any]:
+    repo = Path(repo_dir).resolve()
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        raw_git = Path(proc.stdout.strip())
+        common_dir = raw_git if raw_git.is_absolute() else (repo / raw_git).resolve()
+        top_proc = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        repo_root = top_proc.stdout.strip() if top_proc.returncode == 0 else str(repo)
+        relay_dir = common_dir / "another-guy"
+        latest = relay_dir / "latest.md"
+        return {
+            "is_git": True,
+            "repo_root": repo_root,
+            "dir": str(relay_dir),
+            "latest": str(latest),
+            "exists": latest.exists(),
+        }
+
+    digest = hashlib.sha256(normalize_path_str(str(repo)).encode("utf-8")).hexdigest()[:10]
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", repo.name or "workspace").strip("-") or "workspace"
+    relay_dir = Path(tempfile.gettempdir()) / "another-guy" / f"{slug}-{digest}"
+    latest = relay_dir / "latest.md"
+    return {
+        "is_git": False,
+        "repo_root": None,
+        "dir": str(relay_dir),
+        "latest": str(latest),
+        "exists": latest.exists(),
+    }
+
+
+def _extract_claude_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                t = str(item.get("text", "")).strip()
+                if t:
+                    parts.append(t)
+        return "\n".join(parts).strip()
+    return ""
+
+
+def _parse_claude_meta(path: Path) -> dict[str, Any]:
+    cwd = ""
+    sid = path.stem
+    preview = ""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, line in enumerate(fh):
+                if idx > 80 and cwd and preview:
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                if not cwd and obj.get("cwd"):
+                    cwd = str(obj["cwd"])
+                if obj.get("sessionId"):
+                    sid = str(obj["sessionId"])
+                if not preview and obj.get("type") == "user":
+                    msg = obj.get("message") or {}
+                    txt = _extract_claude_text(msg.get("content"))
+                    if txt:
+                        preview = re.sub(r"\s+", " ", txt)[:120]
+    except Exception:
+        pass
+    return {"harness": "claude", "id": sid, "cwd": cwd, "preview": redact_secrets(preview), "path": str(path)}
+
+
+def _parse_codex_meta(path: Path) -> dict[str, Any]:
+    cwd = ""
+    sid = path.stem
+    preview = ""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, line in enumerate(fh):
+                if idx > 80 and cwd and preview:
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                tp = obj.get("type")
+                pl = obj.get("payload") or {}
+                if tp == "session_meta":
+                    if pl.get("id"):
+                        sid = str(pl["id"])
+                    if pl.get("cwd"):
+                        cwd = str(pl["cwd"])
+                elif tp == "event_msg" and pl.get("type") == "user_message" and not preview:
+                    preview = re.sub(r"\s+", " ", str(pl.get("message", "")))[:120]
+                elif tp == "response_item" and pl.get("type") == "message" and pl.get("role") == "user" and not preview:
+                    for item in pl.get("content") or []:
+                        if isinstance(item, dict):
+                            t = str(item.get("text", "")).strip()
+                            if t and not t.startswith(CODEX_BOILERPLATE_PREFIXES):
+                                preview = re.sub(r"\s+", " ", t)[:120]
+                                break
+    except Exception:
+        pass
+    return {"harness": "codex", "id": sid, "cwd": cwd, "preview": redact_secrets(preview), "path": str(path)}
+
+
+def _parse_agy_meta(path: Path) -> dict[str, Any]:
+    sid = path.parent.parent.parent.name
+    cwd = ""
+    preview = ""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, line in enumerate(fh):
+                if idx > 80 and cwd and preview:
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                if not preview and obj.get("type") == "USER_INPUT" and obj.get("source") == "USER_EXPLICIT":
+                    c = str(obj.get("content", ""))
+                    m = USER_REQ_RE.search(c)
+                    txt = (m.group(1) if m else c).strip()
+                    preview = re.sub(r"\s+", " ", txt)[:120]
+                if not cwd:
+                    for tc in obj.get("tool_calls") or []:
+                        args = tc.get("args") or {}
+                        p = str(args.get("Path") or "")
+                        if p and (":\\" in p or ":/" in p or p.startswith("/")):
+                            if ".gemini" not in p.lower():
+                                cwd = str(Path(p).parent)
+                                break
+    except Exception:
+        pass
+    return {"harness": "antigravity", "id": sid, "cwd": cwd, "preview": redact_secrets(preview), "path": str(path)}
+
+
+def discover_sessions(harness: str = "auto", cwd_filter: str = "", limit: int = 10) -> list[dict[str, Any]]:
+    home = Path.home()
+    candidates: list[tuple[float, str, Path]] = []
+
+    if harness in ("auto", "claude"):
+        root = home / ".claude" / "projects"
+        if root.exists():
+            for p in root.rglob("*.jsonl"):
+                if "subagents" in p.parts:
+                    continue
+                try:
+                    candidates.append((p.stat().st_mtime, "claude", p))
+                except OSError:
+                    pass
+
+    if harness in ("auto", "codex"):
+        root = home / ".codex" / "sessions"
+        if root.exists():
+            for p in root.rglob("*.jsonl"):
+                try:
+                    candidates.append((p.stat().st_mtime, "codex", p))
+                except OSError:
+                    pass
+
+    if harness in ("auto", "antigravity"):
+        root = home / ".gemini" / "antigravity" / "brain"
+        if root.exists():
+            for d in root.iterdir():
+                t = d / ".system_generated" / "logs" / "transcript.jsonl"
+                if t.is_file():
+                    try:
+                        candidates.append((t.stat().st_mtime, "antigravity", t))
+                    except OSError:
+                        pass
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    target_norm = normalize_path_str(cwd_filter) if cwd_filter else ""
+    results: list[dict[str, Any]] = []
+    # Scan top recent candidates to avoid reading thousands of historical files.
+    for mtime, kind, p in candidates[: max(limit * 12, 80)]:
+        meta = (
+            _parse_claude_meta(p)
+            if kind == "claude"
+            else _parse_codex_meta(p)
+            if kind == "codex"
+            else _parse_agy_meta(p)
+        )
+        meta["updated"] = datetime.fromtimestamp(mtime, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        if target_norm and not paths_match(meta.get("cwd", ""), target_norm):
+            continue
+        results.append(meta)
+        if len(results) >= limit:
+            break
+    return results
+
+
+def _clip(text: str, max_chars: int) -> str:
+    clean = re.sub(r"\s+\n", "\n", text.strip())
+    clean = redact_secrets(clean)
+    if len(clean) <= max_chars:
+        return clean
+    return clean[: max_chars - 3].rstrip() + "..."
+
+
+def extract_claude(path: Path, max_turns: int, max_chars: int) -> dict[str, Any]:
+    meta = _parse_claude_meta(path)
+    turns: list[tuple[str, str]] = []
+    touched: list[str] = []
+    seen_files: set[str] = set()
+
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            tp = obj.get("type")
+            msg = obj.get("message") or {}
+            if tp == "user":
+                txt = _extract_claude_text(msg.get("content"))
+                if txt:
+                    turns.append(("USER", txt))
+            elif tp == "assistant":
+                content = msg.get("content")
+                if isinstance(content, list):
+                    for item in content:
+                        if isinstance(item, dict) and item.get("type") == "tool_use":
+                            inp = item.get("input") or {}
+                            fp = str(inp.get("file_path") or inp.get("path") or "").strip()
+                            if fp and fp not in seen_files:
+                                seen_files.add(fp)
+                                touched.append(fp)
+                txt = _extract_claude_text(content)
+                if txt:
+                    turns.append(("ASSISTANT", txt))
+
+    return {**meta, "turns": [(r, _clip(t, max_chars)) for r, t in turns[-max_turns:]], "files": touched[:25]}
+
+
+def extract_codex(path: Path, max_turns: int, max_chars: int) -> dict[str, Any]:
+    meta = _parse_codex_meta(path)
+    turns: list[tuple[str, str]] = []
+    touched: list[str] = []
+    seen_files: set[str] = set()
+
+    def add_turn(role: str, text: str) -> None:
+        t = text.strip()
+        if not t:
+            return
+        if turns and turns[-1][0] == role and turns[-1][1] == t:
+            return
+        turns.append((role, t))
+
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            tp = obj.get("type")
+            pl = obj.get("payload") or {}
+            if tp == "response_item" and pl.get("type") == "message":
+                role = pl.get("role")
+                parts: list[str] = []
+                for item in pl.get("content") or []:
+                    if isinstance(item, dict):
+                        txt = str(item.get("text", "")).strip()
+                        if not txt:
+                            continue
+                        if role == "user" and txt.startswith(CODEX_BOILERPLATE_PREFIXES):
+                            continue
+                        parts.append(txt)
+                    elif isinstance(item, str) and item.strip():
+                        parts.append(item.strip())
+                joined = "\n".join(parts).strip()
+                if role == "user":
+                    add_turn("USER", joined)
+                elif role == "assistant":
+                    add_turn("ASSISTANT", joined)
+            elif tp == "event_msg":
+                et = pl.get("type")
+                if et == "user_message":
+                    add_turn("USER", str(pl.get("message", "")))
+                elif et == "agent_message":
+                    add_turn("ASSISTANT", str(pl.get("message", "")))
+            elif tp == "response_item" and pl.get("type") in ("function_call", "custom_tool_call"):
+                raw_args = str(pl.get("arguments") or pl.get("input") or "")
+                try:
+                    parsed = json.loads(raw_args) if raw_args.startswith("{") else {}
+                except Exception:
+                    parsed = {}
+                if isinstance(parsed, dict):
+                    fp = str(parsed.get("path") or parsed.get("file_path") or "").strip()
+                    if fp and fp not in seen_files:
+                        seen_files.add(fp)
+                        touched.append(fp)
+
+    return {**meta, "turns": [(r, _clip(t, max_chars)) for r, t in turns[-max_turns:]], "files": touched[:25]}
+
+
+def extract_antigravity(path: Path, max_turns: int, max_chars: int) -> dict[str, Any]:
+    meta = _parse_agy_meta(path)
+    turns: list[tuple[str, str]] = []
+    touched: list[str] = []
+    seen_files: set[str] = set()
+    all_assistant_fallback: list[str] = []
+
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            tp = obj.get("type")
+            if tp == "USER_INPUT" and obj.get("source") == "USER_EXPLICIT":
+                raw = str(obj.get("content", ""))
+                m = USER_REQ_RE.search(raw)
+                txt = (m.group(1) if m else raw).strip()
+                if txt and not txt.startswith(("[plan review]", "BROWSER_HOST_FACTS")):
+                    turns.append(("USER", txt))
+            elif tp == "PLANNER_RESPONSE":
+                tcs = obj.get("tool_calls") or []
+                for tc in tcs:
+                    args = tc.get("args") or {}
+                    fp = str(args.get("Path") or "").strip()
+                    if fp and fp not in seen_files and ".gemini" not in fp.lower():
+                        seen_files.add(fp)
+                        touched.append(fp)
+                txt = str(obj.get("content") or "").strip()
+                if txt:
+                    all_assistant_fallback.append(txt)
+                    if not tcs:
+                        turns.append(("ASSISTANT", txt))
+
+    if not any(r == "ASSISTANT" for r, _ in turns) and all_assistant_fallback:
+        turns.append(("ASSISTANT", all_assistant_fallback[-1]))
+
+    return {**meta, "turns": [(r, _clip(t, max_chars)) for r, t in turns[-max_turns:]], "files": touched[:25]}
+
+
+def extract_generic(path: Path, max_turns: int, max_chars: int) -> dict[str, Any]:
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    tail = "\n".join(lines[-max(max_turns * 4, 40) :])
+    return {
+        "harness": "generic",
+        "id": path.name,
+        "cwd": str(path.parent),
+        "path": str(path),
+        "turns": [("EXCERPT", _clip(tail, max_chars * 3))],
+        "files": [],
+    }
+
+
+def detect_file_harness(path: Path) -> str:
+    low = str(path).lower()
+    if ".claude" in low:
+        return "claude"
+    if ".codex" in low:
+        return "codex"
+    if "antigravity" in low and path.name == "transcript.jsonl":
+        return "antigravity"
+    if path.suffix.lower() == ".jsonl":
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as fh:
+                first = fh.readline()
+            obj = json.loads(first)
+            if obj.get("type") in ("session_meta", "response_item", "event_msg"):
+                return "codex"
+            if obj.get("type") in ("USER_INPUT", "PLANNER_RESPONSE"):
+                return "antigravity"
+            if "sessionId" in obj or obj.get("type") in ("mode", "last-prompt", "permission-mode", "user", "assistant"):
+                return "claude"
+        except Exception:
+            pass
+    return "generic"
+
+
+def resolve_target_session(harness: str, session_arg: str, cwd_filter: str) -> tuple[str, Path]:
+    if session_arg:
+        direct = Path(session_arg)
+        if direct.is_file():
+            detected = detect_file_harness(direct) if harness == "auto" else harness
+            return detected, direct
+        all_sessions = discover_sessions(harness=harness, cwd_filter="", limit=200)
+        for s in all_sessions:
+            if s["id"] == session_arg or s["id"].startswith(session_arg):
+                return s["harness"], Path(s["path"])
+        raise FileNotFoundError(f"No session matching '{session_arg}' found.")
+
+    matches = discover_sessions(harness=harness, cwd_filter=cwd_filter, limit=1)
+    if not matches and cwd_filter:
+        matches = discover_sessions(harness=harness, cwd_filter="", limit=1)
+    if not matches:
+        raise FileNotFoundError(f"No sessions found for harness={harness}.")
+    return matches[0]["harness"], Path(matches[0]["path"])
+
+
+def format_digest(data: dict[str, Any]) -> str:
+    lines = [
+        f"# Cross-Harness Session Digest ({data.get('harness', 'unknown')})",
+        f"- **Session ID**: `{data.get('id', '')}`",
+        f"- **Workspace**: `{data.get('cwd', '')}`",
+        f"- **Source**: `{data.get('path', '')}`",
+        "",
+        "## Conversation Turns (Secret-Redacted)",
+    ]
+    for role, text in data.get("turns") or []:
+        lines.append(f"### {role}")
+        lines.append(text)
+        lines.append("")
+    files = data.get("files") or []
+    if files:
+        lines.append("## Touched Files Observed")
+        for fp in files:
+            lines.append(f"- `{fp}`")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def main() -> int:
+    _configure_stdio()
+    parser = argparse.ArgumentParser(description="Another-Guy cross-harness relay & session reader.")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_rel = sub.add_parser("relay-path", help="Resolve zero-pollution relay path for a workspace.")
+    p_rel.add_argument("--repo", default=".")
+
+    p_list = sub.add_parser("list", help="List recent sessions across harnesses.")
+    p_list.add_argument("--harness", choices=["auto", "claude", "codex", "antigravity"], default="auto")
+    p_list.add_argument("--cwd", default="")
+    p_list.add_argument("--limit", type=int, default=10)
+    p_list.add_argument("--json", action="store_true")
+
+    p_ext = sub.add_parser("extract", help="Extract compact redacted digest from a session.")
+    p_ext.add_argument("--harness", choices=["auto", "claude", "codex", "antigravity"], default="auto")
+    p_ext.add_argument("--session", default="")
+    p_ext.add_argument("--cwd", default="")
+    p_ext.add_argument("--latest", action="store_true")
+    p_ext.add_argument("--max-turns", type=int, default=20)
+    p_ext.add_argument("--max-chars", type=int, default=600)
+    p_ext.add_argument("--json", action="store_true")
+
+    args = parser.parse_args()
+
+    try:
+        if args.cmd == "relay-path":
+            print(json.dumps(resolve_relay_path(args.repo), ensure_ascii=False, indent=2))
+            return 0
+
+        if args.cmd == "list":
+            items = discover_sessions(harness=args.harness, cwd_filter=args.cwd, limit=args.limit)
+            if args.json:
+                print(json.dumps(items, ensure_ascii=False, indent=2))
+            elif not items:
+                print("No matching sessions found.")
+            else:
+                for it in items:
+                    print(
+                        f"[{it['harness']:11s}] {it['updated']} | {it['id'][:12]} | "
+                        f"cwd={it['cwd']} | {it['preview']}"
+                    )
+            return 0
+
+        if args.cmd == "extract":
+            if not args.session and not args.latest:
+                args.latest = True
+            kind, path = resolve_target_session(args.harness, args.session, args.cwd)
+            if kind == "claude":
+                data = extract_claude(path, args.max_turns, args.max_chars)
+            elif kind == "codex":
+                data = extract_codex(path, args.max_turns, args.max_chars)
+            elif kind == "antigravity":
+                data = extract_antigravity(path, args.max_turns, args.max_chars)
+            else:
+                data = extract_generic(path, args.max_turns, args.max_chars)
+
+            if args.json:
+                print(json.dumps(data, ensure_ascii=False, indent=2))
+            else:
+                print(format_digest(data))
+            return 0
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
