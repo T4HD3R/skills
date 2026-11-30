@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -132,11 +133,6 @@ def validate_repo(repo_root: Path) -> list[str]:
             errors.append(f"skills/{name}: missing SKILL.md.")
             continue
 
-        for pycache in sdir.rglob("__pycache__"):
-            errors.append(f"{pycache.relative_to(repo_root)}: __pycache__ must not exist in skills/.")
-        for pyc in sdir.rglob("*.pyc"):
-            errors.append(f"{pyc.relative_to(repo_root)}: compiled .pyc must not exist in skills/.")
-
         text = skill_md.read_text(encoding="utf-8")
         fm = parse_frontmatter(text, f"skills/{name}/SKILL.md", errors)
 
@@ -175,6 +171,23 @@ def validate_repo(repo_root: Path) -> list[str]:
             target = sdir / ref
             if not target.exists():
                 errors.append(f"skills/{name}/SKILL.md: broken relative link './{ref}'.")
+
+    # Ensure no Python bytecode is tracked in git (falling back to disk check outside git)
+    if (repo_root / ".git").exists():
+        tracked = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-files", "-z"],
+            capture_output=True,
+        )
+        if tracked.returncode == 0:
+            for raw_path in tracked.stdout.split(b"\x00"):
+                if not raw_path:
+                    continue
+                rel = raw_path.decode("utf-8", errors="replace")
+                if "__pycache__" in rel.split("/") or rel.endswith((".pyc", ".pyo")):
+                    errors.append(f"{rel}: compiled bytecode must not be tracked in git.")
+    else:
+        for pyc in skills_dir.rglob("*.py[co]"):
+            errors.append(f"{pyc.relative_to(repo_root)}: compiled bytecode must not exist in skills/.")
 
     # Validate *.sh pure LF line endings
     for sh_file in repo_root.rglob("*.sh"):
