@@ -1,0 +1,23 @@
+{
+  "$schema": "https://skills.sh/schemas/skills.sh.schema.json",
+  "notGrouped": "bottom",
+  "groupings": [
+    {
+      "title": "Workflow & Delivery",
+      "description": "Cross-harness session relay, high-signal PR publishing, and end-to-end shipping.",
+      "skills": [
+        "another-guy",
+        "create-pull-request",
+        "ship-it"
+      ]
+    },
+    {
+      "title": "Product Craft & Quality",
+      "description": "Production UI/UX optical polish and zero-code black-box user audits.",
+      "skills": [
+        "polish-my-product",
+        "johndoe-audit"
+      ]
+    }
+  ]
+}

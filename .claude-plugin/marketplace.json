@@ -1,0 +1,26 @@
+{
+  "name": "t4hd3r-skills",
+  "owner": {
+    "name": "T4HD3R",
+    "url": "https://github.com/T4HD3R"
+  },
+  "metadata": {
+    "description": "Production-grade Agent Skills for cross-harness relay, optical UI/UX craft, black-box user audits, PR publishing, and end-to-end shipping.",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "t4hd3r-engineering-skills",
+      "description": "Complete 5-skill engineering workflow suite: another-guy, polish-my-product, johndoe-audit, create-pull-request, and ship-it.",
+      "source": "./",
+      "version": "1.0.0",
+      "author": {
+        "name": "T4HD3R",
+        "url": "https://github.com/T4HD3R"
+      },
+      "homepage": "https://github.com/T4HD3R/skills",
+      "repository": "https://github.com/T4HD3R/skills",
+      "license": "MIT"
+    }
+  ]
+}
