@@ -315,7 +315,11 @@ class RepoValidatorTests(unittest.TestCase):
     def test_privacy_hygiene_and_manifest_parity_failures(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            shutil.copytree(REPO_ROOT / "skills", root / "skills")
+            shutil.copytree(
+                REPO_ROOT / "skills",
+                root / "skills",
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+            )
             shutil.copytree(REPO_ROOT / ".claude-plugin", root / ".claude-plugin")
             shutil.copytree(REPO_ROOT / ".codex-plugin", root / ".codex-plugin")
             shutil.copytree(REPO_ROOT / ".agents", root / ".agents")
