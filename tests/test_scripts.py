@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILLS_DIR = REPO_ROOT / "skills"
@@ -27,6 +28,7 @@ def load_module(name: str, path: Path):
 
 pr_publish = load_module("pr_publish", SKILLS_DIR / "create-pull-request" / "scripts" / "pr_publish.py")
 read_session = load_module("read_session", SKILLS_DIR / "another-guy" / "scripts" / "read_session.py")
+validate_repo_mod = load_module("validate_repo", REPO_ROOT / "scripts" / "validate_repo.py")
 PR_CHECK_PATH = SKILLS_DIR / "create-pull-request" / "scripts" / "pr_check.py"
 DOM_RULER_PATH = SKILLS_DIR / "polish-my-product" / "scripts" / "dom-ruler-audit.js"
 
@@ -231,6 +233,114 @@ class AnotherGuySessionTests(unittest.TestCase):
             res_git = read_session.resolve_relay_path(str(git_dir))
             self.assertTrue(res_git["is_git"])
             self.assertIn("another-guy", res_git["latest"])
+
+    def test_extract_and_discover_codex_zst_archive(self) -> None:
+        zstd_bin = shutil.which("zstd")
+        has_stdlib_zstd = getattr(read_session, "_stdlib_zstd", None) is not None
+        if not zstd_bin and not has_stdlib_zstd:
+            self.skipTest("neither zstd CLI nor Python 3.14 compression.zstd available")
+
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            arch_dir = home / ".codex" / "archived_sessions"
+            arch_dir.mkdir(parents=True)
+            zst_path = arch_dir / "rollout-2026-11-30T10-00-00-cx-zst-99.jsonl.zst"
+            raw_jsonl = arch_dir / "tmp.jsonl"
+            lines = [
+                json.dumps({"type": "session_meta", "payload": {"id": "cx-zst-99", "cwd": str(home / "proj")}}),
+                json.dumps(
+                    {
+                        "type": "response_item",
+                        "payload": {
+                            "type": "message",
+                            "role": "user",
+                            "content": [
+                                {"type": "input_text", "text": "<permissions instructions>hidden</permissions instructions>"},
+                                {"type": "input_text", "text": "<turn_aborted>ignore</turn_aborted>"},
+                                {"type": "input_text", "text": "Audit PR with key sk-proj-1234567890abcdefghij"},
+                            ],
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "response_item",
+                        "payload": {
+                            "type": "function_call",
+                            "arguments": json.dumps({"file_path": "src/app.ts"}),
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "response_item",
+                        "payload": {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": "Audited root cause cleanly."}],
+                        },
+                    }
+                ),
+            ]
+            payload = ("\n".join(lines) + "\n").encode("utf-8")
+            if has_stdlib_zstd:
+                with read_session._stdlib_zstd.open(zst_path, "wb") as fh:  # type: ignore[attr-defined]
+                    fh.write(payload)
+            else:
+                raw_jsonl.write_bytes(payload)
+                subprocess.run([zstd_bin, "-q", str(raw_jsonl), "-o", str(zst_path)], check=True)
+                raw_jsonl.unlink()
+
+            self.assertEqual(read_session.detect_file_harness(zst_path), "codex")
+            res = read_session.extract_codex(zst_path, max_turns=10, max_chars=500)
+            self.assertEqual(res["id"], "cx-zst-99")
+            self.assertEqual(res["files"], ["src/app.ts"])
+            self.assertEqual(res["turns"][0][0], "USER")
+            self.assertIn("[REDACTED_KEY]", res["turns"][0][1])
+            self.assertNotIn("1234567890abcdefghij", res["turns"][0][1])
+            self.assertEqual(res["turns"][1], ("ASSISTANT", "Audited root cause cleanly."))
+
+            with mock.patch.object(Path, "home", return_value=home):
+                found = read_session.discover_sessions(harness="codex", cwd_filter=str(home / "proj"), limit=5)
+            self.assertEqual(len(found), 1)
+            self.assertEqual(found[0]["id"], "cx-zst-99")
+            self.assertIn("Audit PR with key [REDACTED_KEY]", found[0]["preview"])
+
+
+class RepoValidatorTests(unittest.TestCase):
+    def test_real_repo_passes_validation(self) -> None:
+        errors = validate_repo_mod.validate_repo(REPO_ROOT)
+        self.assertEqual(errors, [])
+
+    def test_privacy_hygiene_and_manifest_parity_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            shutil.copytree(REPO_ROOT / "skills", root / "skills")
+            shutil.copytree(REPO_ROOT / ".claude-plugin", root / ".claude-plugin")
+            shutil.copytree(REPO_ROOT / ".codex-plugin", root / ".codex-plugin")
+            shutil.copytree(REPO_ROOT / ".agents", root / ".agents")
+            for fn in ("plugin.json", "skills.sh.json", "README.md", "README.zh-CN.md", "CONTRIBUTING.md", "AGENTS.md", "LICENSE"):
+                shutil.copy2(REPO_ROOT / fn, root / fn)
+
+            self.assertEqual(validate_repo_mod.validate_repo(root), [])
+
+            # Inject a leaked user home path and token literal
+            readme = root / "README.md"
+            readme.write_text(
+                readme.read_text(encoding="utf-8") + "\n/Users/realdeveloper/secret\nghp_1234567890abcdefghijklmnop\n",
+                encoding="utf-8",
+            )
+            # Break Codex marketplace parity
+            codex_plug = root / ".codex-plugin" / "plugin.json"
+            data = json.loads(codex_plug.read_text(encoding="utf-8"))
+            data["name"] = "mismatched-name"
+            codex_plug.write_text(json.dumps(data), encoding="utf-8")
+
+            errs = validate_repo_mod.validate_repo(root)
+            joined = "\n".join(errs)
+            self.assertIn("hardcoded OS user home path", joined)
+            self.assertIn("unredacted GitHub token literal", joined)
+            self.assertIn("Plugin name mismatch", joined)
 
 
 class DomRulerSyntaxTests(unittest.TestCase):

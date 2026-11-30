@@ -17,6 +17,22 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 SKILL_DIR_REF_RE = re.compile(r"<skill-dir>/([A-Za-z0-9._-]+/[A-Za-z0-9._/-]+)")
 MD_REL_LINK_RE = re.compile(r"\[[^\]]+\]\(\./([^)#\s]+)")
 
+SCAN_EXTS = {".md", ".py", ".js", ".sh", ".json", ".yml", ".yaml", ".txt"}
+ALLOWED_HOME_PLACEHOLDERS = {"you", "yourname", "your-name", "your_name", "user", "username", "example", "runner", "ci"}
+HOME_PATH_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"(?<![A-Za-z0-9_])/(?:Users|home)/([A-Za-z0-9._-]+)/"), "hardcoded OS user home path"),
+    (re.compile(r"\b[A-Za-z]:\\+Users\\+([A-Za-z0-9._-]+)\\+"), "hardcoded Windows user home path"),
+]
+TOKEN_LEAK_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b"), "unredacted API key literal"),
+    (re.compile(r"\b(?:gh[pousr])_[A-Za-z0-9]{20,}\b"), "unredacted GitHub token literal"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{22,}\b"), "unredacted GitHub PAT literal"),
+    (re.compile(r"\b(?:cfut|creem_live|creem_test)_[A-Za-z0-9_-]{16,}\b"), "unredacted service token literal"),
+    (re.compile(r"\b\d{8,11}:AA[A-Za-z0-9_-]{28,}\b"), "unredacted bot token literal"),
+    (re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{24,}"), "unredacted Bearer credential literal"),
+]
+PRIVACY_EXEMPT_REL_PATHS = {"tests/test_scripts.py"}
+
 
 def _configure_stdio() -> None:
     for stream in (sys.stdout, sys.stderr):
@@ -111,6 +127,48 @@ def parse_frontmatter(text: str, rel_path: str, errors: list[str]) -> dict[str, 
         i += 1
 
     return data
+
+
+def scan_privacy_hygiene(repo_root: Path, errors: list[str]) -> None:
+    """Reject accidental leaks of local user paths or live token literals."""
+    for path in sorted(repo_root.rglob("*")):
+        if not path.is_file():
+            continue
+        if ".git" in path.parts or "__pycache__" in path.parts:
+            continue
+        if path.suffix.lower() not in SCAN_EXTS:
+            continue
+        rel = path.relative_to(repo_root).as_posix()
+        if rel in PRIVACY_EXEMPT_REL_PATHS:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            for rx, label in HOME_PATH_PATTERNS:
+                for match in rx.finditer(line):
+                    user_seg = match.group(1).lower()
+                    if user_seg in ALLOWED_HOME_PLACEHOLDERS:
+                        continue
+                    errors.append(f"{rel}:{lineno}: {label} detected ('{match.group(0)}').")
+            for rx, label in TOKEN_LEAK_PATTERNS:
+                if rx.search(line):
+                    errors.append(f"{rel}:{lineno}: {label} detected.")
+
+
+def _validate_rel_links(doc_path: Path, base_dir: Path, label: str, errors: list[str]) -> None:
+    if not doc_path.is_file():
+        return
+    text = doc_path.read_text(encoding="utf-8")
+    for ref in MD_REL_LINK_RE.findall(text):
+        cleaned = ref.rstrip("/")
+        if not cleaned:
+            continue
+        target = base_dir / cleaned
+        if not target.exists():
+            errors.append(f"{label}: broken relative link './{ref}'.")
 
 
 def validate_repo(repo_root: Path) -> list[str]:
@@ -220,27 +278,78 @@ def validate_repo(repo_root: Path) -> list[str]:
         except Exception as exc:
             errors.append(f"skills.sh.json: invalid JSON ({exc}).")
 
-    # Validate Claude Code & Antigravity manifests
-    for rel, required in [
+    # Validate Claude Code, Antigravity, and Codex manifests
+    manifest_specs: list[tuple[str, tuple[str, ...]]] = [
         (".claude-plugin/marketplace.json", ("name", "plugins")),
         (".claude-plugin/plugin.json", ("name", "skills")),
+        (".codex-plugin/plugin.json", ("name", "version", "description", "skills", "interface")),
+        (".agents/plugins/marketplace.json", ("name", "plugins")),
         ("plugin.json", ("name",)),
-    ]:
+    ]
+    loaded_manifests: dict[str, dict[str, Any]] = {}
+    for rel, required in manifest_specs:
         fp = repo_root / rel
         if not fp.is_file():
             errors.append(f"Missing required manifest: {rel}")
             continue
         try:
             obj = json.loads(fp.read_text(encoding="utf-8"))
+            loaded_manifests[rel] = obj
             for key in required:
                 if not obj.get(key):
                     errors.append(f"{rel}: missing required key '{key}'.")
-            if rel == ".claude-plugin/plugin.json" and obj.get("skills"):
+            if rel in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json") and obj.get("skills"):
                 target = (repo_root / obj["skills"]).resolve()
                 if not target.is_dir():
                     errors.append(f"{rel}: 'skills' target '{obj['skills']}' does not exist.")
+            if rel == ".codex-plugin/plugin.json" and isinstance(obj.get("interface"), dict):
+                iface = obj["interface"]
+                for ikey in ("displayName", "shortDescription"):
+                    if not iface.get(ikey):
+                        errors.append(f"{rel}: interface missing required key '{ikey}'.")
+            if rel == ".agents/plugins/marketplace.json":
+                plugins = obj.get("plugins")
+                if not isinstance(plugins, list) or not plugins:
+                    errors.append(f"{rel}: 'plugins' must be a non-empty list.")
+                else:
+                    for p in plugins:
+                        src = p.get("source") if isinstance(p, dict) else None
+                        if isinstance(src, dict) and src.get("source") == "local":
+                            p_rel = str(src.get("path", ""))
+                            if not p_rel or not (repo_root / p_rel).resolve().is_dir():
+                                errors.append(f"{rel}: local plugin path '{p_rel}' does not exist.")
         except Exception as exc:
             errors.append(f"{rel}: invalid JSON ({exc}).")
+
+    # Cross-manifest identity parity
+    claude_plug = loaded_manifests.get(".claude-plugin/plugin.json", {})
+    codex_plug = loaded_manifests.get(".codex-plugin/plugin.json", {})
+    claude_mkt = loaded_manifests.get(".claude-plugin/marketplace.json", {})
+    codex_mkt = loaded_manifests.get(".agents/plugins/marketplace.json", {})
+    if claude_plug.get("name") and codex_plug.get("name") and claude_plug["name"] != codex_plug["name"]:
+        errors.append(
+            f"Plugin name mismatch: .claude-plugin/plugin.json ({claude_plug['name']}) "
+            f"!= .codex-plugin/plugin.json ({codex_plug['name']})."
+        )
+    if claude_mkt.get("name") and codex_mkt.get("name") and claude_mkt["name"] != codex_mkt["name"]:
+        errors.append(
+            f"Marketplace name mismatch: .claude-plugin/marketplace.json ({claude_mkt['name']}) "
+            f"!= .agents/plugins/marketplace.json ({codex_mkt['name']})."
+        )
+    if isinstance(codex_mkt.get("plugins"), list) and codex_mkt["plugins"] and codex_plug.get("name"):
+        mkt_plug_name = codex_mkt["plugins"][0].get("name")
+        if mkt_plug_name != codex_plug["name"]:
+            errors.append(
+                f".agents/plugins/marketplace.json plugin name '{mkt_plug_name}' "
+                f"!= .codex-plugin/plugin.json '{codex_plug['name']}'."
+            )
+
+    # Validate README relative links
+    for readme_name in ("README.md", "README.zh-CN.md"):
+        _validate_rel_links(repo_root / readme_name, repo_root, readme_name, errors)
+
+    # Privacy & local coupling hygiene gate
+    scan_privacy_hygiene(repo_root, errors)
 
     return errors
 
@@ -256,7 +365,7 @@ def main() -> int:
         return 1
 
     skill_count = len([p for p in (repo_root / "skills").iterdir() if p.is_dir()])
-    print(f"OK: validated {skill_count} skills, 4 ecosystem manifests, and LF line endings.")
+    print(f"OK: validated {skill_count} skills, 6 ecosystem manifests, privacy hygiene, and LF line endings.")
     return 0
 
 

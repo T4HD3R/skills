@@ -10,9 +10,9 @@ This repository distributes public, harness-agnostic Agent Skills (`skills/<skil
    - Include `license`, `compatibility`, and `metadata.author` / `metadata.version`.
    - Keep `SKILL.md` concise; move bulky manuals to `references/` and deterministic tooling to `scripts/`.
 2. **Ecosystem Manifest Consistency**:
-   - Keep `skills.sh.json`, `.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json`, and root `plugin.json` in sync whenever skills are added, renamed, or removed.
-3. **Zero Personal or Internal Coupling**:
-   - Never hardcode personal hostnames, internal URLs, user home directories, tokens, or proprietary tool-only assumptions.
+   - Keep `skills.sh.json`, `.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json`, and root `plugin.json` in sync whenever skills are added, renamed, or removed.
+3. **Zero Personal or Internal Coupling (Privacy Hygiene Gate)**:
+   - Never hardcode personal hostnames, internal URLs, user home directories (`/Users/<name>`, `C:\Users\<name>`), tokens, or proprietary tool-only assumptions. `scripts/validate_repo.py` enforces this mechanically.
    - Helper scripts must use Python 3.9+ stdlib only (no external pip dependencies), handle Windows/POSIX temp paths cleanly (`tempfile.gettempdir()`), and use UTF-8 explicitly.
 4. **Line Endings & Hygiene**:
    - Enforce LF (`\n`) on all `.sh`, `.py`, `.js`, `.md`, `.json`, and `.yml` files.

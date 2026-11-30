@@ -1,0 +1,42 @@
+{
+  "name": "t4hd3r-engineering-skills",
+  "version": "1.1.0",
+  "description": "The Last-Mile Production Finishing Kit: cross-harness relay & skeptical takeover, optical UI/UX polish, zero-code black-box audits, anti-drip-feed PR publishing, and multi-worktree shipping.",
+  "author": {
+    "name": "T4HD3R",
+    "url": "https://github.com/T4HD3R"
+  },
+  "homepage": "https://github.com/T4HD3R/skills",
+  "repository": "https://github.com/T4HD3R/skills",
+  "license": "MIT",
+  "keywords": [
+    "agent-skills",
+    "last-mile",
+    "handoff",
+    "cross-harness",
+    "ui-polish",
+    "optical-alignment",
+    "black-box-audit",
+    "pull-request",
+    "ship-it",
+    "worktree"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "T4HD3R Last-Mile Skills",
+    "shortDescription": "5-skill last-mile suite from skeptical handoff and optical UI polish to zero-code audits and clean PR shipping.",
+    "longDescription": "Production-tested engineering skills for the critical stretch after the first draft is written: another-guy (cross-harness relay, .jsonl.zst session pickup & skeptical takeover), polish-my-product (optical alignment, honest copy & DOM ruler), johndoe-audit (90-second zero-code real-stack audit), create-pull-request (non-destructive rebase preflight, PR Agent P0/P1/P2 stop-loss & publishing), and ship-it (multi-worktree guard, atomic commits & CI merge).",
+    "developerName": "T4HD3R",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Write"
+    ],
+    "websiteURL": "https://github.com/T4HD3R/skills",
+    "defaultPrompt": [
+      "Pick up my last Claude Code or Antigravity session on this repo and fact-check what was actually done",
+      "Polish this UI with the DOM ruler and run a 90-second John Doe black-box audit before I ship",
+      "Slice clean atomic commits, preflight rebase, and publish or triage this PR without overwriting PR Agent blocks"
+    ]
+  }
+}

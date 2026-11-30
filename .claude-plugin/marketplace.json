@@ -5,15 +5,15 @@
     "url": "https://github.com/T4HD3R"
   },
   "metadata": {
-    "description": "Production-grade Agent Skills for cross-harness relay, optical UI/UX craft, black-box user audits, PR publishing, and end-to-end shipping.",
-    "version": "1.0.0"
+    "description": "The Last-Mile Production Finishing Kit: cross-harness relay & skeptical takeover, optical UI/UX craft, black-box user audits, PR publishing, and multi-worktree shipping.",
+    "version": "1.1.0"
   },
   "plugins": [
     {
       "name": "t4hd3r-engineering-skills",
-      "description": "Complete 5-skill engineering workflow suite: another-guy, polish-my-product, johndoe-audit, create-pull-request, and ship-it.",
+      "description": "Complete 5-skill last-mile workflow suite: another-guy, polish-my-product, johndoe-audit, create-pull-request, and ship-it.",
       "source": "./",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "author": {
         "name": "T4HD3R",
         "url": "https://github.com/T4HD3R"

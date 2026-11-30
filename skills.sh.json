@@ -3,8 +3,8 @@
   "notGrouped": "bottom",
   "groupings": [
     {
-      "title": "Workflow & Delivery",
-      "description": "Cross-harness session relay, high-signal PR publishing, and end-to-end shipping.",
+      "title": "Relay & Last-Mile Delivery",
+      "description": "Cross-harness session pickup & skeptical takeover, high-signal anti-drip-feed PR publishing, and multi-worktree shipping.",
       "skills": [
         "another-guy",
         "create-pull-request",
@@ -12,8 +12,8 @@
       ]
     },
     {
-      "title": "Product Craft & Quality",
-      "description": "Production UI/UX optical polish and zero-code black-box user audits.",
+      "title": "Craft & Real-Stack Audits",
+      "description": "Optical UI/UX polish with DOM measurements and zero-code 90-second black-box user audits.",
       "skills": [
         "polish-my-product",
         "johndoe-audit"
