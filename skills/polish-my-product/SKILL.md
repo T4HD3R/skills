@@ -3,16 +3,17 @@ name: polish-my-product
 description: >-
   Elevate real production web and app interfaces to Apple HIG and
   Impeccable-grade craft with ruler-level geometric and optical alignment,
-  complete state machines, coherent micro-interactions, and browser-measured
-  DOM verification. Use when polishing, redesigning, or auditing production
-  UI/UX ("去AI味", "AI Slop", "精细打磨", "UI重构", "尺子对齐", "光学对齐",
-  "组件一致性", "polish my product").
+  honest human product copy, complete state machines, coherent
+  micro-interactions, and browser-measured DOM verification. Use when
+  polishing, redesigning, or auditing production UI/UX ("去AI味", "AI Slop",
+  "精细打磨", "UI重构", "尺子对齐", "光学对齐", "组件一致性",
+  "文案优化", "polish my product").
 license: MIT
 compatibility: >-
   Works in any Agent Skills harness; DOM ruler script runs in Playwright, Chrome DevTools MCP, Puppeteer, or browser console.
 metadata:
   author: T4HD3R
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # Polish My Product
@@ -38,6 +39,7 @@ This skill works 100% standalone via `<skill-dir>/references/` and `<skill-dir>/
   - *High-Ambition Brand / Marketing*: expressive hero, distinct visual point of view, generous whitespace, deliberate typography.
   - *High-Precision Functional / Tool*: dense clarity, calm neutral surfaces, crisp hierarchy, zero decorative distraction.
 - **Read project context**: Honor existing `DESIGN.md`, `PRODUCT.md`, and theme tokens if present.
+- **Anti-Broken-Window Rule**: Respect real repository architecture contracts, but never let sloppy legacy screens or dated copy lower the structural and visual bar of new or refactored interfaces.
 - **Audit the skeleton before styling**: Swapping a component library or accent color on top of a cluttered or weak page layout is a failure. Fix grouping, reading order, visual weight, and information density first.
 
 ### 2. Ruler-Level Geometric & Optical Rigor
@@ -52,7 +54,11 @@ See `<skill-dir>/references/optical-alignment.md` for exact recipes:
 
 ### 3. Apple HIG Clarity, Deference, Depth & Spatial Continuity
 See `<skill-dir>/references/craft-rubric.md` for the full Anti-AI-Slop rubric:
-- **Clarity & Honesty**: Natural human product copy; delete self-explanatory helper instructions (*"Click tabs below..."*) and headings that merely paraphrase cards right beneath them. Never display fabricated mock numbers as live truth; repeated metrics across pages must read from one timestamped source.
+- **Clarity, Honesty & Scannability**:
+  - Replace leaked engineering/schema jargon and raw IANA city timezones with human product language (e.g., *"Metric Definitions"* over internal schema jargon; *"Beijing Time"* / *"PT"* over raw IANA city labels like *"Shanghai Time"*).
+  - Honestly distinguish **missing data**, **stale/cached data**, and the **real error cause** — never blur them into vague *"not up to date"* banners or mislabel non-network failures as *"network issue"*.
+  - Delete self-explanatory helper instructions (*"Click tabs below..."*) and headings that merely paraphrase cards right beneath them; never dump multi-sentence guides as a flat wall of muted secondary text (group cleanly and highlight key facts with primary weight/color).
+  - Never display fabricated mock numbers as live truth; repeated metrics across pages must read from one timestamped source.
 - **Deference (Less Is More)**: Strip decorative uppercase micro-eyebrows above section titles; minimize 1px structural dividers (separate groups with spacing, surface contrast, or soft fade transitions); remove redundant controls (e.g., an `X` close button when Accept/Reject buttons already exist); prefer crisp static icons over cheap animated SVGs.
 - **Depth & Motion**:
   - Drive interactive state with interruptible CSS transitions or zero-bounce springs (never rigid keyframes).

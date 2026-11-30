@@ -108,3 +108,15 @@ Rebase preflight: 2 files conflict against origin/main (current branch untouched
 
 Reply with your preferred resolution for each file before I start the rebase.
 ```
+
+---
+
+## Tiered PR Agent Triage Disposition Example (Stop-Loss Format)
+
+Use a compact table when summarizing bot review rounds instead of blindly fixing every suggestion:
+
+| Finding | Bucket | Action & Rationale |
+| :--- | :--- | :--- |
+| Missing lockfile update after removing root dependency | `P0 — Must Fix` | Regenerated `pnpm-lock.yaml` and verified `pnpm install --frozen-lockfile` |
+| Missing null guard on already-validated internal helper | `P2 — Decline` | Upstream parser enforces non-null type; adding redundant guard obscures invariant |
+| Second round nitpicking fallback branch heuristic | `Circuit-Breaker` | Removed heuristic branch by normalizing input shape at the boundary |

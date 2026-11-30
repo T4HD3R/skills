@@ -3,16 +3,18 @@ name: create-pull-request
 description: >-
   Prepare, rebase-preflight, write high-signal engineering PRs, and publish or
   update pull requests on GitHub (including GHE) or Gitea while fail-closed
-  preserving PR Agent blocks. Use when asked to open/update a PR or MR,
-  sync/rebase a branch with main, inspect rebase conflicts, write PR
-  descriptions, or triage PR Agent review feedback ("创建PR", "更新PR",
-  "提PR", "拉取主分支rebase", "处理PR Agent反馈").
+  preserving PR Agent blocks. Includes tiered P0/P1/P2 PR Agent triage to
+  stop infinite drip-feed review loops, plus lockfile parity and review-debt
+  checks. Use when asked to open/update a PR or MR, sync/rebase a branch with
+  main, inspect rebase conflicts, write PR descriptions, or triage PR Agent
+  feedback ("创建PR", "更新PR", "提PR", "拉取主分支rebase",
+  "处理PR Agent反馈", "解决挤牙膏评审").
 license: MIT
 compatibility: >-
   Requires git, Python 3.9+, bash (for rebase preflight), and gh CLI (for GitHub) or GITEA_TOKEN (for Gitea).
 metadata:
   author: T4HD3R
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # Create Pull Request
@@ -43,7 +45,10 @@ Run from repository root (`git rev-parse --show-toplevel`):
    - Inspect `git log -n 10 --oneline`, `CONTRIBUTING.md`, existing `.github/PULL_REQUEST_TEMPLATE.md` (or `.gitea/PULL_REQUEST_TEMPLATE.md`), and the user's request language.
    - Match the repository's primary language (English for English/OSS repos; Chinese for Chinese team repos) unless the user requests otherwise.
    - If the repo provides a PR template, satisfy its required headings/checkboxes while keeping prose concise and non-repetitive.
-4. **Scope Size Check**: Inspect `git diff --stat <base-ref>...HEAD`. If the diff exceeds ~500 net non-generated lines across unrelated concerns, flag a gentle split recommendation before publishing.
+4. **Scope, Review-Debt & Lockfile Check**:
+   - Inspect `git diff --stat <base-ref>...HEAD`. If the diff exceeds ~500 net non-generated lines across unrelated concerns, flag a gentle split recommendation before publishing.
+   - **Zero Review Debt**: Verify non-obvious state transitions, thresholds, and workarounds carry concise intent comments so human reviewers do not have to guess why code exists.
+   - **Lockfile Parity**: Whenever `package.json` (or `pyproject.toml`/`Cargo.toml`) changes dependencies, ensure the lockfile is regenerated and verified frozen (e.g., `pnpm install --frozen-lockfile`, `npm ci`, `uv lock --check`) — never leave stale lockfile entries behind.
 
 ### Step 1 — Sync & Non-Destructive Rebase Preflight
 
@@ -119,20 +124,23 @@ python <skill-dir>/scripts/pr_publish.py \
 
 6. If network or auth errors occur, surface the exact error alongside the temp file paths and compare URL; never swallow failures.
 
-### Step 5 — Rational PR Agent Feedback Triage
+### Step 5 — Tiered PR Agent Stop-Loss & Anti-Drip-Feed Protocol
 
-Automated reviewers frequently over-engineer, invent speculative edge cases, or repeat the same heuristic across rounds. Handle feedback methodically:
+Automated reviewers (especially PR Agent / LLM bots) often drip-feed 3 issues per push endlessly, invent speculative edge cases, or keep nitpicking the same heuristic across rounds. Break the loop systematically:
 
-1. **Verify Against Source & Contracts First**:
-   - **Valid defect / real risk**: Fix at the root cause.
-   - **Over-engineering / speculative defense**: Decline with a clear technical explanation rather than adding bloat.
-   - **False positive**: Rebut with exact code/contract evidence.
-   - **Anti-Rabbit-Hole Rule**: If 2+ consecutive rounds flag edge cases on the same heuristic or fallback branch, step back and simplify the upstream contract instead of layering patches.
-   - Present the per-finding triage to the user before modifying code when judgment is needed.
-2. **Clean History**:
+1. **Batch-Triage Every Bot Comment Against Source & Contracts**:
+   Classify the entire active round into three buckets before editing anything:
+   - **`P0 — Must Fix`**: Proven bug, data loss, security flaw, broken contract, or CI blocker.
+   - **`P1 — Worth Fixing`**: Real maintainability risk or missing test/lockfile parity that pays for itself cleanly.
+   - **`P2 — Decline (Wontfix)`**: Over-engineering, speculative defense against impossible internal states, or false positive disproved by code/contract evidence.
+   Present the `P0 / P1 / P2` table to the user when judgment is needed, explicitly stating why `P2` items are skipped.
+2. **2-Round Convergence Circuit-Breaker**:
+   - Fix all accepted `P0/P1` items in **one consolidated root-cause pass** instead of chasing drips one by one.
+   - **Stop-Loss Rule**: If 2 consecutive rounds flag edge cases on the same heuristic or fallback branch, **stop patching the branch** — step back and simplify or harden the upstream contract to eliminate the branch altogether.
+3. **Clean History**:
    - Independent new fix -> new atomic Conventional Commit.
    - Fix to an earlier commit -> `amend` (if HEAD) or `fixup` via `git rebase -i` (without bypassing commit hooks).
-3. **Re-Verify & Refresh PR Body**: Re-run affected checks, rewrite the body file to reflect the **final clean state** (no multi-round diary), re-run `pr_check.py`, push, and update via `pr_publish.py`. Report a clear disposition for every finding.
+4. **Re-Verify & Refresh PR Body**: Re-run affected checks, rewrite the body file to reflect the **final clean state** (no multi-round diary), re-run `pr_check.py`, push, and update via `pr_publish.py`. Report the final `P0/P1/P2` disposition table.
 
 ## Resources
 

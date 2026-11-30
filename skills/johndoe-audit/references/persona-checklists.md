@@ -50,6 +50,7 @@ Use these scripts during Phase 1 (`johndoe-audit`) to simulate an impatient, zer
 | **Silent Dead Button / Infinite Spinner** | Submits form or clicks CTA and nothing visible happens (or spinner hangs) | Assumes site is dead/broken |
 | **Hostile Wall Before Value** | Forced signup/cookie maze/pricing wall before seeing one ounce of proof | Leaves immediately for a competitor |
 | **Mobile Layout Explosion** | Opens link from X on mobile and cards spill off-screen or trap scroll | Looks unfinished |
+| **Mock-Only "Passing" App** | Demo button works, but real URL/account query returns canned fixture or silently hangs | Fails immediately on first real-world use |
 
 ---
 

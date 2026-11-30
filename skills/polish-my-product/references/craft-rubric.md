@@ -39,6 +39,7 @@ Commit to the right craft posture before touching pixels:
 | 8 | **Cheap animated SVG illustrations** | Jittery pulsing blobs or synthetic vector drawings scream template | Use crisp static icons from one consistent icon set or real product previews |
 | 9 | **Bloated CRUD modals** | Dumping 12 optional config inputs into a modal fatigues users | Use `Dialog` for short focused confirms/creates, `Sheet` for multi-field inspectors, and demote secondary fields behind progressive disclosure |
 | 10 | **Blank inputs & half-baked states** | Empty `<input>` without `placeholder`, missing loading/empty/error states | Populate every input with realistic placeholder examples; design every state intentionally |
+| 11 | **Jargon leaks & muted-gray walls** | Exposing raw IANA labels (*"Shanghai Time"*), internal terms, vague *"not latest"* / *"network error"* fallbacks, or flat paragraphs of low-contrast text | Use human terms (*"Beijing Time"*, *"Metric Definitions"*), distinguish missing vs stale vs real error causes, and highlight key facts with crisp hierarchy |
 
 ---
 

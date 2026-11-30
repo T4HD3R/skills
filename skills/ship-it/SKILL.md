@@ -1,18 +1,20 @@
 ---
 name: ship-it
 description: >-
-  Orchestrate end-to-end engineering delivery: feature branch guard, local
-  quality gates, logical atomic Conventional Commits, pre-PR diff self-review,
-  PR creation (delegating to create-pull-request), CI watch-and-fix loop,
-  merge, main sync, and optional post-deploy smoke verification. Use when asked
-  to ship, wrap up, commit in batches, open a PR + wait for CI + merge, or
-  deliver changes ("收尾", "分批次提交", "开PR跑CI合并", "提交并上线", "ship it").
+  Orchestrate end-to-end engineering delivery: feature branch & multi-worktree
+  ownership guard, local quality gates, logical atomic Conventional Commits,
+  pre-PR diff self-review, PR creation (delegating to create-pull-request),
+  CI watch-and-fix loop, merge, main sync, and post-merge branch/worktree
+  cleanup. Use when asked to ship, wrap up, commit in batches, open a PR +
+  wait for CI + merge, clean stale worktrees, or deliver changes ("收尾",
+  "分批次提交", "开PR跑CI合并", "提交并上线", "清理分支和worktree",
+  "ship it").
 license: MIT
 compatibility: >-
   Requires git and your project's local toolchain; GitHub PR/CI automation uses gh CLI.
 metadata:
   author: T4HD3R
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
 # Ship It
@@ -32,12 +34,15 @@ Take completed work across the finish line cleanly: scoped branch, green local g
 ## Delivery Pipeline
 
 ### Step 1 — Branch & Repository Contract Check
-1. Inspect `git status -sb`, `git branch -vv`, and `git remote -v`.
-2. Detect project rules and conventions:
+1. Inspect `git status -sb`, `git branch -vv`, `git worktree list`, and `git remote -v`.
+2. **Multi-Worktree & Untracked File Ownership Guard**:
+   - Explicitly separate changes created by the current task from pre-existing untracked files or edits belonging to parallel worktrees/collaborators.
+   - Never stage, commit, stash-drop, or delete foreign files without explicit confirmation; list them separately if uncertain.
+3. Detect project rules and conventions:
    - Read `AGENTS.md` / `CLAUDE.md` / `CONTRIBUTING.md` if present.
    - Inspect `git log -n 10 --oneline` to match the repo's commit & PR language (English vs Chinese) and Conventional Commits style.
    - Identify package manager (`pnpm`, `npm`, `bun`, `uv`, `cargo`, `go`), CI workflows (`.github/workflows/`), git hooks, and release tooling (e.g., `changesets`).
-3. If currently on a shared branch (`main`/`master`/`release/*`), create and check out a scoped `type/short-kebab-case` branch before committing.
+4. If currently on a shared branch (`main`/`master`/`release/*`), create and check out a scoped `type/short-kebab-case` branch before committing.
 
 ### Step 2 — Local Quality Gates
 Run the affected repository gates (preferring the project's declared scripts):
@@ -81,11 +86,12 @@ Inspect `git diff <base-ref>...HEAD` (and invoke a dedicated code-review skill s
 ### Step 8 — Merge, Hygiene & Optional Release/Deploy Proof
 1. Confirm all required checks pass and no blocking review comments remain.
 2. Merge using the repository's standard strategy (`gh pr merge --squash` / `--merge` / `--rebase` — check repo config or ask if ambiguous).
-3. Sync local default branch and tidy up:
+3. Sync local default branch and tidy up stale branches & worktrees:
    ```bash
    git checkout <base-branch>
    git pull --ff-only origin <base-branch>
    git branch -d <feature-branch>
    ```
-   Verify `git status -sb` is clean.
+   - Inspect `git branch --merged <base-branch>` and `git worktree list`; present a concise cleanup table before removing stale linked worktrees (`git worktree remove <path>`) or merged branches (never force-delete `-D` unmerged branches without user confirmation).
+   - Verify `git status -sb` is clean.
 4. **If deployment or package release was requested**: Execute the target deployment or release workflow, then run live post-deploy smoke checks (HTTP status, health endpoint, live browser check) before reporting completion.
