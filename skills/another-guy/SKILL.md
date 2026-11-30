@@ -1,25 +1,27 @@
 ---
 name: another-guy
 description: >-
-  Harness-agnostic cross-agent and cross-session relay protocol for seamless
-  handoff (outbound) and pickup (inbound) across Claude Code, OpenAI Codex CLI,
-  Antigravity, Cursor, OpenCode, Gemini CLI, and any other agent harness.
-  Writes a zero-pollution portable relay packet under .git/another-guy/ and
-  includes a stdlib transcript extractor for direct cross-harness pickup. Use
-  when handing off work, picking up from another agent/session, or syncing repo
-  progress ("交棒", "接棒", "接力", "同步一下进度", "another guy",
-  "hand off to Codex/Claude", "pick up last session").
+  Harness-agnostic cross-agent relay, session pickup, and skeptical takeover
+  protocol across Claude Code, OpenAI Codex CLI, Antigravity, Cursor, OpenCode,
+  and Gemini CLI. Writes a zero-pollution portable relay packet under
+  .git/another-guy/, extracts secret-redacted transcripts (including Codex
+  .jsonl.zst archives), and fact-checks another agent's PR, diagnosis, or patch
+  before adopting or rebuilding it. Use when handing off work, picking up a
+  session, syncing progress, or auditing/taking over another agent's output
+  ("交棒", "接棒", "接力", "同步一下进度", "重审另一个Agent", "审视重做",
+  "接管半成品", "another guy", "hand off to Codex/Claude",
+  "pick up last session", "audit Codex PR", "verify another agent's fix").
 license: MIT
 compatibility: >-
-  Works in any Agent Skills harness; optional helper script requires Python 3.9+ and git.
+  Works in any Agent Skills harness; optional helper script requires Python 3.9+, git, and zstd (or Python 3.14+) for archived Codex .jsonl.zst logs.
 metadata:
   author: T4HD3R
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 
-# Another Guy (Cross-Harness Relay Protocol)
+# Another Guy (Cross-Harness Relay & Skeptical Takeover Protocol)
 
-Hand off an in-progress engineering task cleanly to *another guy* (any other model, session, or agent harness) — or pick up where another agent left off without losing decisions, traps, or verification state.
+Hand off an in-progress engineering task cleanly to *another guy* (any other model, session, or agent harness) — pick up where another agent left off without losing decisions or traps — or skeptically audit and take over half-baked work from a weaker run before building on sand.
 
 Works identically across **Claude Code, OpenAI Codex CLI, Antigravity, Cursor, OpenCode, Gemini CLI**, or plain terminal sessions.
 
@@ -62,7 +64,7 @@ git log -n 10 --oneline --decorate
 Check available handoff sources in order:
 1. **Portable Relay Packet**: Check the path from `python <skill-dir>/scripts/read_session.py relay-path --repo .` (`latest.md`), or any path/summary pasted by the user.
 2. **Direct Cross-Harness Session Extraction** *(even if the previous agent never ran outbound handoff!)*:
-   - Discover recent sessions across Claude Code, Codex CLI, and Antigravity:
+   - Discover recent sessions across Claude Code, Codex CLI (`sessions` + `archived_sessions` `.jsonl.zst`), and Antigravity:
      ```bash
      python <skill-dir>/scripts/read_session.py list --cwd . --limit 10
      ```
@@ -85,7 +87,26 @@ Before editing anything, present:
 - If the user only asked for a progress sync/report, **stop** after the 3-block brief.
 - If the user asked to resume/start the next phase and no blocking ambiguity exists, begin execution immediately.
 
+---
+
+## Mode C — Skeptical Takeover ("质疑接管 / Second-Opinion Audit & Redo")
+
+Use when taking over a PR, bug diagnosis, implementation plan, or half-finished branch produced by another agent/model (e.g., *"Codex's PR feels sloppy — re-audit it"*, *"verify another agent's fix"*, *"接管半成品"*).
+
+### Iron Law: Unverified Hypothesis First
+Treat every claim in the prior agent's summary, PR description, diff, and test report as an **unverified hypothesis** — never as ground truth.
+
+### 4-Step Takeover Workflow
+1. **Anchor Ground Truth**: Inspect actual Git diff (`git diff <base>...HEAD`), working tree status, project `AGENTS.md` / design contracts, and run or read real runtime behavior — do not start by paraphrasing the previous agent's summary.
+2. **Separate User Intent From Agent Drift**: Read the prior handoff, PR, or extracted session (`read_session.py extract ...`) to recover the **original user request and constraints**, then contrast them against what the prior agent actually implemented.
+3. **Fact-Check Every Claim Against Code & Runtime**:
+   - **Hallucinated root causes**: Did the patch treat a symptom while missing the upstream contract?
+   - **Over-defensive / noisy bloat**: Did it pile on fallback branches, silent defaults, or duplicated helpers?
+   - **Missing coverage & fake passes**: Did it substitute mocked unit tests or unverified claims for real end-to-end execution?
+   - **Scope leakage**: Did unrelated files or foreign worktree artifacts sneak into the branch?
+4. **Deliver a Crisp Keep / Patch / Rebuild Verdict**: Follow the Mode C template in `<skill-dir>/references/relay-schema.md` (`Original Intent`, `Verified vs False Claims`, `Decision: Keep / Targeted Patch / Rebuild From Scratch`, and `Execution Plan`). Wait for confirmation if rebuilding changes agreed scope or rewrites pushed history; otherwise proceed when authorized.
+
 ## Resources
 
-- `<skill-dir>/references/relay-schema.md` — Fixed `latest.md` schema, secret redaction rules, and harness log locations.
-- `<skill-dir>/scripts/read_session.py` — Zero-dependency Python CLI for resolving zero-pollution relay paths and extracting compact redacted digests from Claude Code, Codex CLI, and Antigravity sessions.
+- `<skill-dir>/references/relay-schema.md` — Fixed `latest.md` schema, Mode C Takeover Verdict template, secret redaction rules, and harness log locations.
+- `<skill-dir>/scripts/read_session.py` — Zero-dependency Python CLI for resolving zero-pollution relay paths and extracting compact redacted digests from Claude Code, Codex CLI (`.jsonl` and `.jsonl.zst`), and Antigravity sessions.

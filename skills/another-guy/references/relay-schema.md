@@ -51,6 +51,27 @@ Before writing `latest.md` or printing a relay summary, replace all sensitive va
 | Harness | Default Session Location | Key Identifiers Extracted |
 | :--- | :--- | :--- |
 | **Claude Code** | `~/.claude/projects/**/*.jsonl` | `sessionId`, `cwd`, `type="user"` / `type="assistant"`, touched `file_path` |
-| **OpenAI Codex CLI** | `~/.codex/sessions/**/*.jsonl` | `session_meta` (`id`, `cwd`), `response_item` user/assistant messages (strips injected `AGENTS.md`/env boilerplate), `event_msg` |
+| **OpenAI Codex CLI** | `~/.codex/sessions/**/*.jsonl` & `~/.codex/archived_sessions/**/*.{jsonl,jsonl.zst}` | `session_meta` (`id`, `cwd`), `response_item` user/assistant messages (streaming `.zst` supported; strips injected boilerplate), `event_msg` |
 | **Antigravity** | `~/.gemini/antigravity/brain/<uuid>/.system_generated/logs/transcript.jsonl` | Dir UUID, `USER_EXPLICIT` (`<USER_REQUEST>`), final `PLANNER_RESPONSE`, touched paths |
 | **Generic Fallback** | Any `.md`, `.txt`, or `.jsonl` path | Compact tail + user/assistant line extraction |
+
+---
+
+## 4. Mode C — Skeptical Takeover Verdict Template
+
+Use this crisp format when taking over or second-opinion auditing another agent's PR, diagnosis, or branch:
+
+```markdown
+# Skeptical Takeover Verdict
+
+- **Target**: <PR # / branch / session ID> (authored by <prior agent/model>)
+- **Original User Intent**: <1–2 sentences recovered from user turns / issue / spec>
+
+## Verified Claims vs False / Weak Claims
+- **Confirmed**: <What actually works and matches codebase contracts>
+- **Disproved / Over-Engineered**: <Hallucinated root causes, mock-only tests, scope leaks, or redundant layers>
+
+## Verdict: `Keep` | `Targeted Patch` | `Rebuild From Scratch`
+- **Why**: <Concrete engineering rationale>
+- **Next Action**: <Scoped plan + real runtime verification to run>
+```

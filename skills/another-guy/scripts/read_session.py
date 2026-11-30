@@ -9,15 +9,23 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+try:
+    from compression import zstd as _stdlib_zstd  # Python 3.14+ stdlib
+except ImportError:
+    _stdlib_zstd = None
 
 USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
 
@@ -48,8 +56,57 @@ CODEX_BOILERPLATE_PREFIXES = (
     "<permissions instructions>",
     "<collaboration_mode>",
     "<user_instructions>",
+    "<turn_aborted>",
+    "<skill>",
     "<!-- magpie:begin",
 )
+
+
+@contextmanager
+def _iter_jsonl_lines(path: Path, raise_on_missing_zstd: bool = False) -> Iterator[Iterator[str]]:
+    """Stream lines from plain .jsonl or .jsonl.zst without buffering huge archives."""
+    if not path.name.lower().endswith(".zst"):
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            yield fh
+        return
+
+    if _stdlib_zstd is not None:
+        with _stdlib_zstd.open(path, "rt", encoding="utf-8", errors="replace") as fh:
+            yield fh
+        return
+
+    zstd_bin = shutil.which("zstd")
+    if not zstd_bin:
+        if raise_on_missing_zstd:
+            raise RuntimeError(
+                f"Cannot read zstd archive '{path}': install 'zstd' CLI or use Python 3.14+."
+            )
+        yield iter(())
+        return
+
+    proc = subprocess.Popen(
+        [zstd_bin, "-dcq", str(path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    assert proc.stdout is not None
+    wrapper = io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="replace")
+    try:
+        yield wrapper
+    finally:
+        try:
+            wrapper.close()
+        except Exception:
+            pass
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        else:
+            proc.wait()
 
 
 def _configure_stdio() -> None:
@@ -171,14 +228,23 @@ def _parse_claude_meta(path: Path) -> dict[str, Any]:
     return {"harness": "claude", "id": sid, "cwd": cwd, "preview": redact_secrets(preview), "path": str(path)}
 
 
+def _codex_fallback_sid(path: Path) -> str:
+    name = path.name
+    if name.endswith(".jsonl.zst"):
+        return name[: -len(".jsonl.zst")]
+    if name.endswith(".zst"):
+        return name[:-4]
+    return path.stem
+
+
 def _parse_codex_meta(path: Path) -> dict[str, Any]:
     cwd = ""
-    sid = path.stem
+    sid = _codex_fallback_sid(path)
     preview = ""
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
+        with _iter_jsonl_lines(path) as fh:
             for idx, line in enumerate(fh):
-                if idx > 80 and cwd and preview:
+                if idx > 120 and cwd and preview:
                     break
                 line = line.strip()
                 if not line:
@@ -189,20 +255,32 @@ def _parse_codex_meta(path: Path) -> dict[str, Any]:
                     continue
                 tp = obj.get("type")
                 pl = obj.get("payload") or {}
-                if tp == "session_meta":
-                    if pl.get("id"):
-                        sid = str(pl["id"])
+                if tp == "session_meta" and isinstance(pl, dict):
+                    raw_id = pl.get("id") or pl.get("session_id")
+                    if raw_id:
+                        sid = str(raw_id)
                     if pl.get("cwd"):
                         cwd = str(pl["cwd"])
-                elif tp == "event_msg" and pl.get("type") == "user_message" and not preview:
+                elif tp == "event_msg" and isinstance(pl, dict) and pl.get("type") == "user_message" and not preview:
                     preview = re.sub(r"\s+", " ", str(pl.get("message", "")))[:120]
-                elif tp == "response_item" and pl.get("type") == "message" and pl.get("role") == "user" and not preview:
+                elif (
+                    tp == "response_item"
+                    and isinstance(pl, dict)
+                    and pl.get("type") == "message"
+                    and pl.get("role") == "user"
+                    and not preview
+                ):
                     for item in pl.get("content") or []:
-                        if isinstance(item, dict):
-                            t = str(item.get("text", "")).strip()
-                            if t and not t.startswith(CODEX_BOILERPLATE_PREFIXES):
-                                preview = re.sub(r"\s+", " ", t)[:120]
-                                break
+                        t = (
+                            str(item.get("text", "")).strip()
+                            if isinstance(item, dict)
+                            else str(item).strip()
+                            if isinstance(item, str)
+                            else ""
+                        )
+                        if t and not t.startswith(CODEX_BOILERPLATE_PREFIXES):
+                            preview = re.sub(r"\s+", " ", t)[:120]
+                            break
     except Exception:
         pass
     return {"harness": "codex", "id": sid, "cwd": cwd, "preview": redact_secrets(preview), "path": str(path)}
@@ -258,13 +336,21 @@ def discover_sessions(harness: str = "auto", cwd_filter: str = "", limit: int = 
                     pass
 
     if harness in ("auto", "codex"):
-        root = home / ".codex" / "sessions"
-        if root.exists():
-            for p in root.rglob("*.jsonl"):
-                try:
-                    candidates.append((p.stat().st_mtime, "codex", p))
-                except OSError:
-                    pass
+        seen_codex: set[Path] = set()
+        for sub_name in ("sessions", "archived_sessions"):
+            root = home / ".codex" / sub_name
+            if not root.exists():
+                continue
+            for pattern in ("*.jsonl", "*.jsonl.zst"):
+                for p in root.rglob(pattern):
+                    try:
+                        resolved = p.resolve()
+                        if resolved in seen_codex:
+                            continue
+                        seen_codex.add(resolved)
+                        candidates.append((p.stat().st_mtime, "codex", p))
+                    except OSError:
+                        pass
 
     if harness in ("auto", "antigravity"):
         root = home / ".gemini" / "antigravity" / "brain"
@@ -312,7 +398,7 @@ def extract_claude(path: Path, max_turns: int, max_chars: int) -> dict[str, Any]
     touched: list[str] = []
     seen_files: set[str] = set()
 
-    with path.open("r", encoding="utf-8", errors="replace") as fh:
+    with _iter_jsonl_lines(path, raise_on_missing_zstd=True) as fh:
         for line in fh:
             line = line.strip()
             if not line:
@@ -358,7 +444,7 @@ def extract_codex(path: Path, max_turns: int, max_chars: int) -> dict[str, Any]:
             return
         turns.append((role, t))
 
-    with path.open("r", encoding="utf-8", errors="replace") as fh:
+    with _iter_jsonl_lines(path, raise_on_missing_zstd=True) as fh:
         for line in fh:
             line = line.strip()
             if not line:
@@ -415,7 +501,7 @@ def extract_antigravity(path: Path, max_turns: int, max_chars: int) -> dict[str,
     seen_files: set[str] = set()
     all_assistant_fallback: list[str] = []
 
-    with path.open("r", encoding="utf-8", errors="replace") as fh:
+    with _iter_jsonl_lines(path, raise_on_missing_zstd=True) as fh:
         for line in fh:
             line = line.strip()
             if not line:
@@ -472,17 +558,18 @@ def detect_file_harness(path: Path) -> str:
         return "codex"
     if "antigravity" in low and path.name == "transcript.jsonl":
         return "antigravity"
-    if path.suffix.lower() == ".jsonl":
+    if path.name.lower().endswith((".jsonl", ".jsonl.zst")):
         try:
-            with path.open("r", encoding="utf-8", errors="replace") as fh:
-                first = fh.readline()
-            obj = json.loads(first)
-            if obj.get("type") in ("session_meta", "response_item", "event_msg"):
-                return "codex"
-            if obj.get("type") in ("USER_INPUT", "PLANNER_RESPONSE"):
-                return "antigravity"
-            if "sessionId" in obj or obj.get("type") in ("mode", "last-prompt", "permission-mode", "user", "assistant"):
-                return "claude"
+            with _iter_jsonl_lines(path) as fh:
+                first = next((ln for ln in fh if ln.strip()), "")
+            if first:
+                obj = json.loads(first)
+                if obj.get("type") in ("session_meta", "response_item", "event_msg"):
+                    return "codex"
+                if obj.get("type") in ("USER_INPUT", "PLANNER_RESPONSE"):
+                    return "antigravity"
+                if "sessionId" in obj or obj.get("type") in ("mode", "last-prompt", "permission-mode", "user", "assistant"):
+                    return "claude"
         except Exception:
             pass
     return "generic"
