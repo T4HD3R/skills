@@ -1,0 +1,133 @@
+<p align="center">
+  <img src="./assets/hero-workflow.jpg" alt="AI 研发的最后一公里交付套件工作流" width="840">
+</p>
+
+# AI 研发的「最后一公里」交付套件
+
+[English](./README.md) | [简体中文](./README.zh-CN.md)
+
+[![skills.sh](https://skills.sh/b/T4HD3R/skills)](https://skills.sh/T4HD3R/skills)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+
+AI 写前 80% 很快，真正卡住交付的往往是最后那 20%。这是我日常在用的一套 5 个 Skill，专门处理初稿写完之后的事：跨工具交接与重审、光学级 UI 打磨、陌生人视角的黑盒验收、安全发 PR，以及多 Worktree 下的原子合入。
+
+每个 Skill 都可以单独安装使用，遵循 [Agent Skills 开放规范](https://agentskills.io)，兼容 **Codex CLI**、**Claude Code**、**Cursor**、**OpenCode**、**Gemini CLI** 等主流客户端。
+
+---
+
+## 快速安装
+
+### 最省事的方式：让你的 Agent 直接帮你装
+
+不想记命令、也怕覆盖已有配置，把下面这段直接发给你的 Agent 即可：
+
+```text
+请帮我安装 https://github.com/T4HD3R/skills 中的 5 个技能（another-guy、polish-my-product、johndoe-audit、create-pull-request、ship-it）：
+1. 识别我当前使用的 Agent 客户端，选用最原生的方式安装（如 Codex 插件集市、Claude Code 插件市场或 npx skills）。
+2. 安装前先检查我现有的自定义技能和规则，不要覆盖或删除已有配置。
+3. 安装后确认 5 个 SKILL.md 都能被正常读取，并告诉我每个技能怎么用自然语言触发。
+```
+
+### Codex CLI
+
+```bash
+codex plugin marketplace add T4HD3R/skills
+codex plugin add t4hd3r@skills
+```
+
+### Claude Code
+
+```text
+/plugin marketplace add T4HD3R/skills
+/plugin install t4hd3r@skills
+```
+
+### 通用客户端（`npx skills`）
+
+适用于 Cursor、OpenCode、Gemini CLI 等客户端：
+
+```bash
+npx skills add T4HD3R/skills
+```
+
+<details>
+<summary>手动克隆 / 离线安装</summary>
+
+```bash
+git clone https://github.com/T4HD3R/skills.git
+cp -R skills/skills/* ~/.agents/skills/
+```
+
+</details>
+
+---
+
+## 这 5 个 Skill 分别做什么
+
+| Skill | 解决什么问题 | 示例触发词 |
+| :--- | :--- | :--- |
+| [`another-guy`](./skills/another-guy/SKILL.md) | 零污染跨工具交接、带自动脱敏的会话摘要提取，以及对前任 Agent 分支的质疑重审 | `"交棒给 Codex"` / `"接棒上次会话"` / `"重审这个半成品分支"` |
+| [`polish-my-product`](./skills/polish-my-product/SKILL.md) | 去除模板感：结构优先、纵向 Icon 轴线、同心圆角、诚实人话文案与 DOM 实测 | `"精细打磨这个页面"` / `"用 DOM 尺子查对齐和圆角"` |
+| [`johndoe-audit`](./skills/johndoe-audit/SKILL.md) | 不看源码、不认 mock，以 90 秒耐心的陌生人视角实测真链路体验与劝退点 | `"跑一遍路人审计"` / `"不读源码做全链路黑盒验收"` |
+| [`create-pull-request`](./skills/create-pull-request/SKILL.md) | 隔离 Worktree 无损 Rebase 预检、30 秒可读 PR、自动保护评审机器人区块与 `P0/P1/P2` 评审分拣 | `"帮我开个 PR"` / `"先跑 rebase 预检"` / `"处理 PR 评审意见"` |
+| [`ship-it`](./skills/ship-it/SKILL.md) | 多 Worktree 脏文件隔离、本地门禁、按关注点切分原子提交、盯 CI 到绿与合入清理 | `"帮我收尾并分批次提交"` / `"跑 CI 合并并清理旧分支"` |
+
+---
+
+## 核心效果一览
+
+### 1. 像素尺子实测，而不是靠肉眼猜（`polish-my-product`）
+
+<p align="center">
+  <img src="./assets/polish-before-after.jpg" alt="polish-my-product DOM 尺子打磨前后对比" width="840">
+</p>
+
+内置零依赖浏览器脚本 [`dom-ruler-audit.js`](./skills/polish-my-product/scripts/dom-ruler-audit.js)，直接在渲染后的页面里量出真实坐标，而不是只看 CSS 源码：
+- 抓出侧栏/列表纵向图标中心轴偏移（要求 `<= 1px`）、区块左边缘 `1–6px` 轻微错位、内外嵌套非同心圆角（`R_outer = R_inner + padding + border`）、移动端 `390px` 横向溢出、嵌套可点击元素与缺失 `placeholder`。
+- 同时约束文案与交互：用自然用户语言替代内部字段/原始时区标识，如实区分空数据、缓存过期与真实错误，切换 Tab 时保持容器高度稳定不跳动。
+
+### 2. 三道工程护栏（`another-guy` · `johndoe-audit` · `create-pull-request` / `ship-it`）
+
+<p align="center">
+  <img src="./assets/safeguards-overview.jpg" alt="三道工程护栏：零污染交接、零代码黑盒验收与安全合入" width="840">
+</p>
+
+- **`another-guy`（跨工具交接与质疑重审）**
+  - **交棒（Mode A）**：把目标、已确认进度和踩过的死胡同写进 `<git-common-dir>/another-guy/latest.md`，跨 Worktree 与客户端通用，`git status` 保持干净。
+  - **接棒（Mode B）**：内置 [`read_session.py`](./skills/another-guy/scripts/read_session.py) 直接读取 Claude Code 与 Codex CLI（含 `.jsonl.zst` 归档流式解压）或导出的会话文件，自动按当前目录过滤（找不到直接报错，绝不串读别的项目），并在进入上下文前对常见密钥、JWT、数据库连接串与 `*_PASSWORD=` 自动脱敏。
+  - **质疑接管（Mode C）**：把前任 Agent 的 PR 摘要和测试汇报先当作待验证假设，对照真实 `git diff` 与运行结果给出 `Keep / Targeted Patch / Rebuild From Scratch` 裁决。
+
+- **`johndoe-audit`（90 秒黑盒真链路验收）**
+  - **Phase 1 禁止读源码、拒绝拿单测或 mock 充数**：必须拉起真实服务与真实浏览器/CLI，按陌生人首次上手的顺序记录逐秒摩擦与精确劝退点，输出 *第一印象 → 摩擦日志 → 劝退点 → 裁决卡*。
+  - 只有在你明确要求修复时，才切入 Phase 2 查源码并按**单测 / 真链路 E2E / 未覆盖边界**分层回报。
+
+- **`create-pull-request` 与 `ship-it`（职责分离的安全交付）**
+  - **分工明确不冲突**：`ship-it` 管脏工作区收尾（隔离多 Worktree 外来文件 → 本地门禁 → 拆原子提交 → 盯 CI → 确认后合并清理）；`create-pull-request` 管 PR 本身（隔离 Worktree 试跑 [`rebase_preflight.sh`](./skills/create-pull-request/scripts/rebase_preflight.sh) 绝不改当前分支 → [`pr_check.py`](./skills/create-pull-request/scripts/pr_check.py) 校验 → [`pr_publish.py`](./skills/create-pull-request/scripts/pr_publish.py) 发布并 fail-closed 保留各类自动化评审机器人的生成区块）。
+  - **防评审无限套娃**：不管是人工评审还是各类自动评审机器人，都先按 `P0（必修）/ P1（值得修）/ P2（带依据拒绝）` 批量分拣后一次修完；同一块兼容分支连续两轮被挑刺时停止打补丁，回到上游简化契约。
+
+---
+
+## 为什么做这 5 个 Skill
+
+社区里已经有 [`mattpocock/skills`](https://github.com/mattpocock/skills) 和 [`pstack`](https://github.com/cursor/plugins/tree/main/pstack) 把前期需求对齐、TDD 和核心架构纪律做得很扎实了，我无意重复造轮子。
+
+日常开发里我发现，真正容易返工的往往是初稿写完后的最后一公里：换工具时丢上下文、页面细节看着总像模板、拿 mock 当验收结果、PR 冲突和评审反复拉扯、多 Worktree 并行时误提文件。我把这些反复踩过的坑收拢成 5 个边界清晰、可独立拆装的 Skill，方便搭配任意上游工作流一起用。
+
+---
+
+## 本地校验
+
+脚本全部使用 Python 3.9+ 标准库（零第三方依赖），浏览器尺子脚本零 npm 依赖：
+
+```bash
+python3 -B scripts/validate_repo.py
+python3 -B -m unittest discover -s tests -v
+node --check skills/polish-my-product/scripts/dom-ruler-audit.js
+bash -n skills/create-pull-request/scripts/rebase_preflight.sh
+```
+
+欢迎提交 Issue 或 PR，规范见 [CONTRIBUTING.md](./CONTRIBUTING.md) 与 [AGENTS.md](./AGENTS.md)。
+
+## 开源协议
+
+[MIT](./LICENSE)
