@@ -12,7 +12,7 @@ description: >-
   "hand off to Codex/Claude", "pick up last session", "audit another agent's PR").
 license: MIT
 compatibility: >-
-  Mode A works in any Agent Skills harness; Mode B transcript extraction requires Python 3.9+, git, and zstd (or Python 3.14+) for archived Codex .jsonl.zst logs.
+  Mode A works in any Agent Skills harness; Mode B transcript extraction requires Python 3.9+, git, and zstd (or Python 3.14+) for archived Codex .jsonl.zst logs (optional gitleaks CLI adds a second redaction pass).
 metadata:
   author: T4HD3R
   version: "1.2.0"
@@ -56,7 +56,7 @@ Use when starting a fresh session or switching from another harness.
    Read `AGENTS.md`, `CLAUDE.md`, or active roadmap docs if present. Only pull remote changes if the tree is clean and the user asked to pull.
 2. **Gather handoff context in priority order**:
    - **Portable relay packet**: Run `python3 -B <skill-dir>/scripts/read_session.py relay-path --repo .` and read `latest.md` if it exists (or read any pointer pasted by the user).
-   - **Redacted transcript digest** *(if no relay packet exists)*: Always use the bundled extractor (never read raw session files directly) so credentials are masked before entering context:
+   - **Redacted transcript digest** *(if no relay packet exists)*: Always use the bundled extractor (never read raw session files directly) so layered best-effort redaction masks credentials before entering context (automatically enhanced when `gitleaks` is installed; still review before sharing externally):
      ```bash
      python3 -B <skill-dir>/scripts/read_session.py list --cwd . --limit 10
      python3 -B <skill-dir>/scripts/read_session.py extract --harness auto --latest --cwd .
@@ -89,4 +89,4 @@ Treat every claim in the prior agent's summary, PR description, and test report 
 ## Resources
 
 - `<skill-dir>/references/relay-schema.md` — Relay packet schema, Mode C verdict template, and session parser details.
-- `<skill-dir>/scripts/read_session.py` — Zero-dependency Python 3.9+ CLI for `.git/another-guy/` paths and redacted transcript digests (Claude Code, Codex CLI `.jsonl`/`.jsonl.zst`, and exported files).
+- `<skill-dir>/scripts/read_session.py` — Zero-dependency Python 3.9+ CLI for `.git/another-guy/` paths and layered best-effort redacted transcript digests (Claude Code, Codex CLI `.jsonl`/`.jsonl.zst`, and exported files; optional `gitleaks` second pass).

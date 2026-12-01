@@ -34,12 +34,13 @@ Keep outbound `latest.md` packets under **150 lines**. Reference files, commits,
 
 ---
 
-## 2. Automatic Secret Redaction Scope
+## 2. Layered Best-Effort Secret Redaction
 
-`scripts/read_session.py` masks common secret patterns before text is returned:
-- Cloud & SaaS tokens: AWS access keys (`AKIA...`/`ASIA...`), Slack (`xox...`/`xapp-...`), Stripe (`sk_live_...`/`rk_live_...`/`whsec_...`), Google API keys (`AIza...`), GitHub (`ghp_...`/`github_pat_...`), GitLab (`glpat-...`), npm (`npm_...`), PyPI (`pypi-...`), OpenAI/Anthropic (`sk-...`), Telegram bot tokens.
-- Auth & transport credentials: JWTs (`eyJ...`), `Bearer` / `Basic` / `token` headers, `Cookie` headers, database/URL connection passwords (`postgres://user:pass@...`, `mysql://...`, `redis://...`, `mongodb://...`).
-- Environment & config assignments (`*_PASSWORD=`, `*_SECRET=`, `*_API_KEY=`, `*_TOKEN=`) and PEM private key blocks (`BEGIN ... PRIVATE KEY`).
+`scripts/read_session.py` applies two layers before text enters context and labels the active engine in the digest header (`built-in` or `built-in + gitleaks`, best-effort — always review before sharing externally):
+- **Structural URI credentials**: Parses any RFC 3986 `scheme://[user]:password@host` URI with `urllib.parse.urlsplit` so passwords are masked across all protocols, including password-only Redis URIs (`redis://:pass@host`, `rediss://:pass@host`) and passwords containing `@`.
+- **Provider tokens (Gitleaks-aligned)**: AWS (`AKIA...`/`ASIA...`), Alibaba Cloud (`LTAI...`), Slack (`xox...`/`xapp-...`), Stripe (`sk_live_...`/`rk_live_...`/`whsec_...`), Google (`AIza...`), GitHub (`ghp_...`/`github_pat_...`), GitLab (`glpat-...`), Hugging Face (`hf_...`), npm, PyPI, SendGrid, Databricks, DigitalOcean, Supabase, Linear, PlanetScale, Postman, Shopify, Fly.io, OpenAI/Anthropic (`sk-...`), Telegram bot tokens, JWTs (`eyJ...`), and PEM/age private keys.
+- **Headers, assignments & entropy guard**: `Bearer` / `Basic` / `token`, `Cookie`, `X-API-Key` / `Private-Token`, quoted/unquoted `*_PASSWORD=` / `*_SECRET=` / `*_API_KEY=` / `*_TOKEN=` assignments, plus a Shannon-entropy guard on long sensitive-key values.
+- **Optional `gitleaks` second pass**: Automatically runs `gitleaks stdin` when `gitleaks` is available on `PATH`.
 
 Never copy raw secrets or `.env` values into `latest.md`.
 

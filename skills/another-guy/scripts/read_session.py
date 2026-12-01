@@ -5,6 +5,13 @@ Supports portable `.git/another-guy/` relay packets for any harness, plus direct
 session transcript extraction for Claude Code, OpenAI Codex CLI (`.jsonl` and
 `.jsonl.zst` archives), and generic exported transcript files.
 
+Uses a two-layer best-effort secret redaction pipeline:
+  1. Built-in zero-dependency engine: structural RFC 3986 URI credential parser
+     (`urllib.parse.urlsplit`), Gitleaks-aligned provider token prefixes,
+     auth headers/cookies, quoted & unquoted secret assignments, and
+     Shannon-entropy guards on sensitive keys.
+  2. Optional `gitleaks` CLI second pass when `gitleaks` is installed on PATH.
+
 Stdlib-only Python 3.9+, safe on Windows, macOS, and Linux.
 """
 
@@ -14,11 +21,14 @@ import argparse
 import hashlib
 import io
 import json
+import math
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,36 +39,47 @@ try:
 except ImportError:
     _stdlib_zstd = None
 
-USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
 APPLY_PATCH_FILE_RE = re.compile(
     r"^\*\*\*\s+(?:Update File|Add File|Delete File|Move to):\s*(.+?)\s*$",
     re.MULTILINE,
 )
 
-# Redact common tokens, API keys, JWTs, connection passwords, and private keys.
+# Candidate URI matcher for structural credential redaction via urllib.parse.urlsplit.
+URI_CANDIDATE_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{1,20}://[^\s'\"`<>()\[\]{}]+")
+UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+# Layer 1: high-confidence provider tokens, auth headers, private keys, and secret assignments.
 SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
         "[REDACTED_PRIVATE_KEY]",
     ),
-    (
-        re.compile(
-            r"(\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|https?)://"
-            r"[^:@/\s]+:)([^@\s]+)(@)",
-            re.IGNORECASE,
-        ),
-        r"\1[REDACTED]\3",
-    ),
+    # Cloud & SaaS provider tokens (aligned with Gitleaks high-confidence prefixes)
     (re.compile(r"\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
+    (re.compile(r"\bLTAI[A-Za-z0-9]{16,24}\b"), "[REDACTED_CLOUD_KEY]"),
     (re.compile(r"\b(?:xox[baprs]|xapp)-[0-9A-Za-z-]{10,}\b"), "[REDACTED_SLACK_TOKEN]"),
     (re.compile(r"\b(?:sk|rk|pk)_(?:live|test)_[0-9A-Za-z]{16,}\b"), "[REDACTED_STRIPE_KEY]"),
     (re.compile(r"\bwhsec_[0-9A-Za-z]{16,}\b"), "[REDACTED_WEBHOOK_SECRET]"),
     (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "[REDACTED_GOOGLE_KEY]"),
     (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{22,})\b"), "[REDACTED_GH_TOKEN]"),
-    (re.compile(r"\b(?:glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,})\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\b(?:glpat|gloas|gldt)-[A-Za-z0-9_-]{20,}\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bhf_[A-Za-z0-9]{20,}\b"), "[REDACTED_HF_TOKEN]"),
+    (re.compile(r"\b(?:npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,})\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{20,}\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bdapi[0-9a-f]{32}(?:-\d)?\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bdo[por]_v1_[0-9a-f]{64}\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bsbp_[0-9a-f]{40}\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\blin_api_[A-Za-z0-9]{30,}\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bpscale_(?:tkn|pw|oauth)_[A-Za-z0-9_=-]{20,}\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bPMAK-[0-9a-f]{24}-[0-9a-f]{34}\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bshpat_[0-9a-fA-F]{32}\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bflyv1_[A-Za-z0-9+/=_-]{20,}\b"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b"), "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"\bSK[0-9a-f]{32}\b"), "[REDACTED_KEY]"),
     (re.compile(r"\b(?:sk|rk|pk)-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{16,}\b"), "[REDACTED_KEY]"),
     (re.compile(r"\b\d{8,11}:AA[A-Za-z0-9_-]{28,}\b"), "[REDACTED_BOT_TOKEN]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED_JWT]"),
+    # Auth headers & cookies
     (
         re.compile(r"(?i)\b(Bearer|Basic|token)\s+(?!\[REDACTED\b)[A-Za-z0-9._~+/=-]{12,}"),
         r"\1 [REDACTED]",
@@ -68,17 +89,43 @@ SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         r"\1[REDACTED]",
     ),
     (
+        re.compile(r"(?i)\b((?:X-API-Key|X-Auth-Token|Private-Token|Api-Key)\s*:\s*)(?!\[REDACTED\b)([^\s\r\n'\";,]{8,})"),
+        r"\1[REDACTED]",
+    ),
+    # Quoted secret assignments (supports passwords with spaces inside quotes)
+    (
         re.compile(
             r"(?i)\b((?:[A-Z0-9_]*_)?(?:PASS|TOKEN)|"
             r"[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|API_?KEY|ACCESS_KEY|"
             r"AUTH_?TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|PRIVATE_KEY|CREDENTIAL))"
-            r"([\"']?\s*[:=]\s*[\"']?)"
-            r"(?!\[REDACTED\b)(?!(?:true|false|null|none)\b)"
-            r"([^\s'\",;}{]{4,})([\"']?)"
+            r"([\"']?\s*[:=]\s*)"
+            r"([\"'])(?!\[REDACTED\b)(?!(?:true|false|null|none)\3)"
+            r"([^\"'\r\n]{4,})\3"
         ),
-        r"\1\2[REDACTED]\4",
+        r"\1\2\3[REDACTED]\3",
+    ),
+    # Unquoted secret assignments
+    (
+        re.compile(
+            r"(?i)\b((?:[A-Z0-9_]*_)?(?:PASS|TOKEN)|"
+            r"[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|API_?KEY|ACCESS_KEY|"
+            r"AUTH_?TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|PRIVATE_KEY|CREDENTIAL))"
+            r"([\"']?\s*[:=]\s*)"
+            r"(?!\[REDACTED\b)(?!(?:true|false|null|none)\b)"
+            r"([^\s'\",;}{]{4,})"
+        ),
+        r"\1\2[REDACTED]",
     ),
 ]
+
+# Broader sensitive-context assignments protected by Shannon entropy check to catch unknown vendors.
+SENSITIVE_ENTROPY_RE = re.compile(
+    r"(?i)\b([A-Z0-9_-]*(?:KEY|SECRET|TOKEN|AUTH|CRED|SIGNING|WEBHOOK|DSN|PASSWD)[A-Z0-9_-]*)"
+    r"([\"']?\s*[:=]\s*[\"']?)"
+    r"(?!\[REDACTED\b)"
+    r"([A-Za-z0-9._~+/=-]{20,})"
+    r"([\"']?)"
+)
 
 CODEX_BOILERPLATE_PREFIXES = (
     "# AGENTS.md instructions",
@@ -146,11 +193,173 @@ def _configure_stdio() -> None:
             reconfigure(encoding="utf-8", errors="replace")
 
 
-def redact_secrets(text: str) -> str:
-    out = text
+def _shannon_entropy(value: str) -> float:
+    if not value:
+        return 0.0
+    counts: dict[str, int] = {}
+    for ch in value:
+        counts[ch] = counts.get(ch, 0) + 1
+    length = len(value)
+    return -sum((c / length) * math.log2(c / length) for c in counts.values())
+
+
+def _is_high_entropy_secret(value: str) -> bool:
+    if len(value) < 20 or UUID_RE.fullmatch(value):
+        return False
+    # Skip obvious filesystem paths or URLs without credentials.
+    if value.startswith(("/", "./", "../", "~/", "http://", "https://")) and "@" not in value:
+        return False
+    classes = sum(
+        [
+            any(c.islower() for c in value),
+            any(c.isupper() for c in value),
+            any(c.isdigit() for c in value),
+            any(not c.isalnum() for c in value),
+        ]
+    )
+    return classes >= 2 and _shannon_entropy(value) >= 3.8
+
+
+def _redact_uri_passwords(text: str) -> str:
+    """Structurally redact passwords from any RFC 3986 URI (including password-only URIs like redis://:pass@host)."""
+
+    def _replace_uri(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        trailing = ""
+        while raw and raw[-1] in ".,;:!?":
+            trailing = raw[-1] + trailing
+            raw = raw[:-1]
+        if "@" not in raw:
+            return match.group(0)
+        try:
+            parsed = urllib.parse.urlsplit(raw)
+        except ValueError:
+            return match.group(0)
+        netloc = parsed.netloc
+        if "@" not in netloc:
+            return match.group(0)
+        userinfo, hostport = netloc.rsplit("@", 1)
+        if ":" not in userinfo:
+            return match.group(0)
+        user, raw_pw = userinfo.split(":", 1)
+        if not raw_pw or raw_pw.startswith("[REDACTED"):
+            return match.group(0)
+        redacted_netloc = f"{user}:[REDACTED]@{hostport}"
+        rebuilt = urllib.parse.urlunsplit(
+            (parsed.scheme, redacted_netloc, parsed.path, parsed.query, parsed.fragment)
+        )
+        return rebuilt + trailing
+
+    return URI_CANDIDATE_RE.sub(_replace_uri, text)
+
+
+def _redact_high_entropy_assignments(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        val = match.group(3)
+        if _is_high_entropy_secret(val):
+            return f"{match.group(1)}{match.group(2)}[REDACTED_HIGH_ENTROPY]{match.group(4)}"
+        return match.group(0)
+
+    return SENSITIVE_ENTROPY_RE.sub(_replace, text)
+
+
+def _redact_builtin(text: str) -> str:
+    out = _redact_uri_passwords(text)
     for pat, repl in SECRET_PATTERNS:
         out = pat.sub(repl, out)
+    out = _redact_high_entropy_assignments(out)
     return out
+
+
+def _redact_with_gitleaks(text: str) -> tuple[str, bool]:
+    """Optional Layer 2: run local `gitleaks stdin` when installed to catch additional vendor patterns."""
+    if not text or os.environ.get("ANOTHER_GUY_DISABLE_GITLEAKS") == "1":
+        return text, False
+    gitleaks_bin = shutil.which("gitleaks")
+    if not gitleaks_bin:
+        return text, False
+
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", suffix=".json", prefix="another-guy-gl-", delete=False
+        ) as fh:
+            tmp_path = Path(fh.name)
+        proc = subprocess.run(
+            [
+                gitleaks_bin,
+                "stdin",
+                "--no-banner",
+                "--exit-code",
+                "0",
+                "--report-format",
+                "json",
+                "--report-path",
+                str(tmp_path),
+            ],
+            input=text,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+        if proc.returncode != 0 or not tmp_path.is_file():
+            return text, False
+        raw_report = tmp_path.read_text(encoding="utf-8", errors="replace").strip()
+        if not raw_report:
+            return text, True
+        findings = json.loads(raw_report)
+        if not isinstance(findings, list):
+            return text, False
+        secrets: list[str] = []
+        for item in findings:
+            if not isinstance(item, dict):
+                continue
+            cand = item.get("Secret") or item.get("Match")
+            if isinstance(cand, str) and len(cand) >= 6 and not cand.startswith("[REDACTED"):
+                secrets.append(cand)
+        out = text
+        for secret in sorted(set(secrets), key=len, reverse=True):
+            out = out.replace(secret, "[REDACTED_GITLEAKS]")
+        return out, True
+    except Exception:
+        return text, False
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def redact_secrets_with_meta(text: str, use_gitleaks: bool = True) -> tuple[str, str]:
+    """Run layered best-effort redaction and report which engine(s) ran."""
+    out = _redact_builtin(text)
+    if use_gitleaks:
+        out, used_gl = _redact_with_gitleaks(out)
+        if used_gl:
+            return out, "built-in + gitleaks"
+    return out, "built-in"
+
+
+def redact_secrets(text: str, use_gitleaks: bool = True) -> str:
+    redacted, _ = redact_secrets_with_meta(text, use_gitleaks=use_gitleaks)
+    return redacted
+
+
+def _finalize_turns(turns: list[tuple[str, str]], max_turns: int, max_chars: int) -> tuple[list[tuple[str, str]], str]:
+    clipped = [(role, _clip(body, max_chars, use_gitleaks=False)) for role, body in turns[-max_turns:]]
+    if not clipped:
+        _, used_gl = _redact_with_gitleaks("probe")
+        return clipped, ("built-in + gitleaks" if used_gl else "built-in")
+    # Run optional gitleaks once across the assembled turns rather than spawning a process per turn.
+    sentinel = "\n<<<ANOTHER_GUY_TURN_SEP>>>\n"
+    joined = sentinel.join(body for _, body in clipped)
+    redacted_joined, used_gl = _redact_with_gitleaks(joined)
+    if used_gl:
+        parts = redacted_joined.split(sentinel)
+        if len(parts) == len(clipped):
+            clipped = [(role, part) for (role, _), part in zip(clipped, parts)]
+            return clipped, "built-in + gitleaks"
+    return clipped, "built-in"
 
 
 def normalize_path_str(raw: str) -> str:
@@ -281,7 +490,7 @@ def _parse_claude_meta(path: Path) -> dict[str, Any]:
                         preview = re.sub(r"\s+", " ", txt)[:120]
     except Exception:
         pass
-    return {"harness": "claude", "id": sid, "cwd": cwd, "preview": redact_secrets(preview), "path": str(path)}
+    return {"harness": "claude", "id": sid, "cwd": cwd, "preview": redact_secrets(preview, use_gitleaks=False), "path": str(path)}
 
 
 def _codex_fallback_sid(path: Path) -> str:
@@ -339,41 +548,7 @@ def _parse_codex_meta(path: Path) -> dict[str, Any]:
                             break
     except Exception:
         pass
-    return {"harness": "codex", "id": sid, "cwd": cwd, "preview": redact_secrets(preview), "path": str(path)}
-
-
-def _parse_agy_meta(path: Path) -> dict[str, Any]:
-    sid = path.parent.parent.parent.name
-    cwd = ""
-    preview = ""
-    try:
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            for idx, line in enumerate(fh):
-                if idx > 80 and cwd and preview:
-                    break
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except Exception:
-                    continue
-                if not preview and obj.get("type") == "USER_INPUT" and obj.get("source") == "USER_EXPLICIT":
-                    c = str(obj.get("content", ""))
-                    m = USER_REQ_RE.search(c)
-                    txt = (m.group(1) if m else c).strip()
-                    preview = re.sub(r"\s+", " ", txt)[:120]
-                if not cwd:
-                    for tc in obj.get("tool_calls") or []:
-                        args = tc.get("args") or {}
-                        p = str(args.get("Path") or "")
-                        if p and (":\\" in p or ":/" in p or p.startswith("/")):
-                            if ".gemini" not in p.lower():
-                                cwd = str(Path(p).parent)
-                                break
-    except Exception:
-        pass
-    return {"harness": "antigravity", "id": sid, "cwd": cwd, "preview": redact_secrets(preview), "path": str(path)}
+    return {"harness": "codex", "id": sid, "cwd": cwd, "preview": redact_secrets(preview, use_gitleaks=False), "path": str(path)}
 
 
 def discover_sessions(harness: str = "auto", cwd_filter: str = "", limit: int = 10) -> list[dict[str, Any]]:
@@ -408,30 +583,13 @@ def discover_sessions(harness: str = "auto", cwd_filter: str = "", limit: int = 
                     except OSError:
                         pass
 
-    if harness in ("auto", "antigravity"):
-        root = home / ".gemini" / "antigravity" / "brain"
-        if root.exists():
-            for d in root.iterdir():
-                t = d / ".system_generated" / "logs" / "transcript.jsonl"
-                if t.is_file():
-                    try:
-                        candidates.append((t.stat().st_mtime, "antigravity", t))
-                    except OSError:
-                        pass
-
     candidates.sort(key=lambda x: x[0], reverse=True)
     resolved_cwd = resolve_cwd_input(cwd_filter) if cwd_filter else ""
     target_norm = normalize_path_str(resolved_cwd) if resolved_cwd else ""
     results: list[dict[str, Any]] = []
     # Scan top recent candidates to avoid reading thousands of historical files.
     for mtime, kind, p in candidates[: max(limit * 12, 80)]:
-        meta = (
-            _parse_claude_meta(p)
-            if kind == "claude"
-            else _parse_codex_meta(p)
-            if kind == "codex"
-            else _parse_agy_meta(p)
-        )
+        meta = _parse_claude_meta(p) if kind == "claude" else _parse_codex_meta(p)
         meta["updated"] = datetime.fromtimestamp(mtime, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         if target_norm and not paths_match(meta.get("cwd", ""), target_norm):
             continue
@@ -441,9 +599,9 @@ def discover_sessions(harness: str = "auto", cwd_filter: str = "", limit: int = 
     return results
 
 
-def _clip(text: str, max_chars: int) -> str:
+def _clip(text: str, max_chars: int, use_gitleaks: bool = True) -> str:
     clean = re.sub(r"\s+\n", "\n", text.strip())
-    clean = redact_secrets(clean)
+    clean = redact_secrets(clean, use_gitleaks=use_gitleaks)
     if len(clean) <= max_chars:
         return clean
     return clean[: max_chars - 3].rstrip() + "..."
@@ -490,7 +648,8 @@ def extract_claude(path: Path, max_turns: int, max_chars: int) -> dict[str, Any]
                 if txt:
                     turns.append(("ASSISTANT", txt))
 
-    return {**meta, "turns": [(r, _clip(t, max_chars)) for r, t in turns[-max_turns:]], "files": touched[:25]}
+    final_turns, engine = _finalize_turns(turns, max_turns, max_chars)
+    return {**meta, "turns": final_turns, "files": touched[:25], "redaction_engine": engine}
 
 
 def extract_codex(path: Path, max_turns: int, max_chars: int) -> dict[str, Any]:
@@ -566,62 +725,22 @@ def extract_codex(path: Path, max_turns: int, max_chars: int) -> dict[str, Any]:
                 for patched in _extract_patch_paths(raw_args):
                     record_file(patched)
 
-    return {**meta, "turns": [(r, _clip(t, max_chars)) for r, t in turns[-max_turns:]], "files": touched[:25]}
-
-
-def extract_antigravity(path: Path, max_turns: int, max_chars: int) -> dict[str, Any]:
-    meta = _parse_agy_meta(path)
-    turns: list[tuple[str, str]] = []
-    touched: list[str] = []
-    seen_files: set[str] = set()
-    all_assistant_fallback: list[str] = []
-
-    with _iter_jsonl_lines(path, raise_on_missing_zstd=True) as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except Exception:
-                continue
-            tp = obj.get("type")
-            if tp == "USER_INPUT" and obj.get("source") == "USER_EXPLICIT":
-                raw = str(obj.get("content", ""))
-                m = USER_REQ_RE.search(raw)
-                txt = (m.group(1) if m else raw).strip()
-                if txt and not txt.startswith(("[plan review]", "BROWSER_HOST_FACTS")):
-                    turns.append(("USER", txt))
-            elif tp == "PLANNER_RESPONSE":
-                tcs = obj.get("tool_calls") or []
-                for tc in tcs:
-                    args = tc.get("args") or {}
-                    fp = str(args.get("Path") or "").strip()
-                    if fp and fp not in seen_files and ".gemini" not in fp.lower():
-                        seen_files.add(fp)
-                        touched.append(fp)
-                txt = str(obj.get("content") or "").strip()
-                if txt:
-                    all_assistant_fallback.append(txt)
-                    if not tcs:
-                        turns.append(("ASSISTANT", txt))
-
-    if not any(r == "ASSISTANT" for r, _ in turns) and all_assistant_fallback:
-        turns.append(("ASSISTANT", all_assistant_fallback[-1]))
-
-    return {**meta, "turns": [(r, _clip(t, max_chars)) for r, t in turns[-max_turns:]], "files": touched[:25]}
+    final_turns, engine = _finalize_turns(turns, max_turns, max_chars)
+    return {**meta, "turns": final_turns, "files": touched[:25], "redaction_engine": engine}
 
 
 def extract_generic(path: Path, max_turns: int, max_chars: int) -> dict[str, Any]:
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     tail = "\n".join(lines[-max(max_turns * 4, 40) :])
+    final_turns, engine = _finalize_turns([("EXCERPT", tail)], 1, max_chars * 3)
     return {
         "harness": "generic",
         "id": path.name,
         "cwd": str(path.parent),
         "path": str(path),
-        "turns": [("EXCERPT", _clip(tail, max_chars * 3))],
+        "turns": final_turns,
         "files": [],
+        "redaction_engine": engine,
     }
 
 
@@ -631,8 +750,6 @@ def detect_file_harness(path: Path) -> str:
         return "claude"
     if ".codex" in low:
         return "codex"
-    if "antigravity" in low and path.name == "transcript.jsonl":
-        return "antigravity"
     if path.name.lower().endswith((".jsonl", ".jsonl.zst")):
         try:
             with _iter_jsonl_lines(path) as fh:
@@ -641,8 +758,6 @@ def detect_file_harness(path: Path) -> str:
                 obj = json.loads(first)
                 if obj.get("type") in ("session_meta", "response_item", "event_msg"):
                     return "codex"
-                if obj.get("type") in ("USER_INPUT", "PLANNER_RESPONSE"):
-                    return "antigravity"
                 if "sessionId" in obj or obj.get("type") in ("mode", "last-prompt", "permission-mode", "user", "assistant"):
                     return "claude"
         except Exception:
@@ -675,13 +790,15 @@ def resolve_target_session(harness: str, session_arg: str, cwd_filter: str) -> t
 
 
 def format_digest(data: dict[str, Any]) -> str:
+    engine = data.get("redaction_engine", "built-in")
     lines = [
         f"# Cross-Harness Session Digest ({data.get('harness', 'unknown')})",
         f"- **Session ID**: `{data.get('id', '')}`",
         f"- **Workspace**: `{data.get('cwd', '')}`",
         f"- **Source**: `{data.get('path', '')}`",
+        f"- **Redaction**: `{engine}` (best-effort; review before sharing externally)",
         "",
-        "## Conversation Turns (Secret-Redacted)",
+        "## Conversation Turns (Best-Effort Redacted)",
     ]
     for role, text in data.get("turns") or []:
         lines.append(f"### {role}")
@@ -704,13 +821,13 @@ def main() -> int:
     p_rel.add_argument("--repo", default=".")
 
     p_list = sub.add_parser("list", help="List recent sessions across harnesses.")
-    p_list.add_argument("--harness", choices=["auto", "claude", "codex", "antigravity"], default="auto")
+    p_list.add_argument("--harness", choices=["auto", "claude", "codex"], default="auto")
     p_list.add_argument("--cwd", default="")
     p_list.add_argument("--limit", type=int, default=10)
     p_list.add_argument("--json", action="store_true")
 
     p_ext = sub.add_parser("extract", help="Extract compact redacted digest from a session.")
-    p_ext.add_argument("--harness", choices=["auto", "claude", "codex", "antigravity"], default="auto")
+    p_ext.add_argument("--harness", choices=["auto", "claude", "codex"], default="auto")
     p_ext.add_argument("--session", default="")
     p_ext.add_argument("--cwd", default="")
     p_ext.add_argument("--latest", action="store_true")
@@ -747,8 +864,6 @@ def main() -> int:
                 data = extract_claude(path, args.max_turns, args.max_chars)
             elif kind == "codex":
                 data = extract_codex(path, args.max_turns, args.max_chars)
-            elif kind == "antigravity":
-                data = extract_antigravity(path, args.max_turns, args.max_chars)
             else:
                 data = extract_generic(path, args.max_turns, args.max_chars)
 
