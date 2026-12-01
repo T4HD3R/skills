@@ -2,16 +2,16 @@
 name: create-pull-request
 description: >-
   Preflight rebase, write concise reviewer-ready PR descriptions, publish or
-  update pull requests on GitHub (including GHE) or HTTPS Gitea while preserving
-  automated review bot sections fail-closed, and triage review comments with
-  tiered P0/P1/P2 stop-loss rules. Use when a branch is ready to open or update
-  a PR, rebase onto base, inspect conflicts, or handle PR review rounds
-  ("创建PR", "更新PR", "提PR", "开个PR", "拉取主分支rebase", "处理PR评审",
+  update pull requests on GitHub (including GitHub Enterprise) via gh CLI while
+  preserving automated review bot sections fail-closed, and triage review
+  comments with tiered P0/P1/P2 stop-loss rules. Use when a branch is ready to
+  open or update a PR, rebase onto base, inspect conflicts, or handle PR review
+  rounds ("创建PR", "更新PR", "提PR", "开个PR", "拉取主分支rebase", "处理PR评审",
   "open PR", "update PR", "rebase preflight", "triage PR review"). Do not use
   for staging dirty working trees or merging after CI (use ship-it instead).
 license: MIT
 compatibility: >-
-  Requires git, Python 3.9+, bash (for rebase preflight), and gh CLI (GitHub/GHE) or HTTPS Gitea with GITEA_TOKEN + GITEA_BASE_URL/GITEA_HOST.
+  Requires git, Python 3.9+, bash (for rebase preflight), and gh CLI (GitHub / GitHub Enterprise).
 metadata:
   author: T4HD3R
   version: "1.2.0"
@@ -53,7 +53,7 @@ bash <skill-dir>/scripts/rebase_preflight.sh . origin <base-ref>
 - Exit `1`: Report the preflight error and stop.
 
 ### 3. Draft & Validate Title + Body
-- **Title**: Conventional Commits (`type(scope): concise outcome`, <= 72 chars preferred) summarizing the entire PR.
+- **Title**: Match the repository's existing PR/commit title convention (`git log -n 10 --oneline`, `CONTRIBUTING.md`); when no convention is established, prefer Conventional Commits (`type(scope): concise outcome`, <= 72 chars preferred) summarizing the entire PR.
 - **Body** (see `<skill-dir>/references/pr-template.md`; omit empty sections):
   1. **TL;DR**: 1–2 sentences on user/system outcome and linked issue (`Fixes #...`).
   2. **Context & Approach**: Root cause or user flow, key tradeoffs, and rejected alternatives — never a file-by-file diff recap.
@@ -61,15 +61,15 @@ bash <skill-dir>/scripts/rebase_preflight.sh . origin <base-ref>
   4. **Verification**: Live E2E/runtime checks first, then automated checks (`lint`, `typecheck`, `test`, `build`), plus explicit gaps.
   5. **Reviewer Focus** *(complex PRs only)*: 1–2 concrete decisions needing human judgment.
 
-Write title and body to OS temp files (`$TMPDIR` / `%TEMP%` / `tempfile.gettempdir()`) and validate:
+Write title and body to OS temp files (`$TMPDIR` / `%TEMP%` / `tempfile.gettempdir()`) and validate (pass `--convention conventional` if the repository strictly enforces Conventional Commits):
 
 ```bash
-python3 -B <skill-dir>/scripts/pr_check.py --title-file <title-file> --body-file <body-file> --branch <branch>
+python3 -B <skill-dir>/scripts/pr_check.py --title-file <title-file> --body-file <body-file> --branch <branch> --repo-dir .
 ```
 
 ### 4. Push & Publish
 1. Push the branch (`git push -u origin <branch>`, or confirmed `--force-with-lease`).
-2. Check platform & existing PR (for self-hosted Gitea, require HTTPS `GITEA_BASE_URL` or `GITEA_HOST` + `GITEA_TOKEN`; GitHub/GHE uses `gh`):
+2. Check GitHub / GitHub Enterprise auth & existing PR via `gh` CLI (set `GH_HOST` or pass `--hostname <host>` for GitHub Enterprise):
    ```bash
    python3 -B <skill-dir>/scripts/pr_publish.py --base <base-branch> --head <branch> --check
    ```
@@ -92,6 +92,6 @@ Works for both human reviews and any automated review bot (CodeRabbit, GitHub Co
 ## Resources
 
 - `<skill-dir>/scripts/rebase_preflight.sh` — Isolated worktree rebase conflict check.
-- `<skill-dir>/scripts/pr_check.py` — Mechanical validation for Conventional Commit title, branch, length, and placeholders.
-- `<skill-dir>/scripts/pr_publish.py` — GitHub / GHE / HTTPS-only Gitea publisher with fail-closed bot section preservation.
+- `<skill-dir>/scripts/pr_check.py` — Mechanical validation for PR title, branch safety, length, placeholders, and optional Conventional Commit checking.
+- `<skill-dir>/scripts/pr_publish.py` — GitHub / GitHub Enterprise (`gh` CLI) publisher with fail-closed bot section preservation.
 - `<skill-dir>/references/pr-template.md` — Concise PR, conflict-report, and triage examples.

@@ -2,14 +2,14 @@
 name: ship-it
 description: >-
   End-to-end delivery from a dirty working tree to a merged branch: multi-worktree
-  untracked-file ownership guard, local quality gates, logical atomic Conventional
-  Commits, delegating PR publication, watching CI until green, merging, syncing
-  main, and cleaning up merged branches or stale worktrees. Use when wrapping up
-  a task, slicing uncommitted changes into atomic commits, running CI to merge, or
-  cleaning stale worktrees ("收尾", "分批次提交", "跑CI并合并", "提交并合并",
-  "清理分支和worktree", "ship it", "slice atomic commits", "wrap up and merge").
-  Do not use when the user only wants to open or update a PR from an already-committed
-  branch (use create-pull-request instead).
+  untracked-file ownership guard, local quality gates, logical atomic commits
+  matching repository conventions, delegating PR publication, watching CI until
+  green, merging, syncing main, and cleaning up merged branches or stale worktrees.
+  Use when wrapping up a task, slicing uncommitted changes into atomic commits,
+  running CI to merge, or cleaning stale worktrees ("收尾", "分批次提交",
+  "跑CI并合并", "提交并合并", "清理分支和worktree", "ship it", "slice atomic commits",
+  "wrap up and merge"). Do not use when the user only wants to open or update a PR
+  from an already-committed branch (use create-pull-request instead).
 license: MIT
 compatibility: >-
   Requires git and your project's local toolchain; GitHub PR/CI automation uses gh CLI.
@@ -20,11 +20,11 @@ metadata:
 
 # Ship It
 
-Take a finished local working tree cleanly to a merged branch: isolated branch, green local checks, atomic Conventional Commits, verified CI, clean merge, and tidy branches/worktrees.
+Take a finished local working tree cleanly to a merged branch: isolated branch, green local checks, atomic commits matching repository conventions, verified CI, clean merge, and tidy branches/worktrees.
 
 ## Rules
 
-1. **Never commit on shared branches**: If on `main`, `master`, or `release/*`, create a scoped branch (`feat/`, `fix/`, `refactor/`, `perf/`, `docs/`, `chore/`) first.
+1. **Never commit on shared branches**: If on `main`, `master`, or `release/*`, create a scoped topic branch matching the repository's naming convention (defaulting to `feat/`, `fix/`, `refactor/`, `perf/`, `docs/`, or `chore/`) first.
 2. **Never bypass hooks**: Run linters, tests, and git hooks (`lefthook`, `husky`, `pre-commit`) without `--no-verify`.
 3. **Never blind-stage**: Stage explicit file paths (`git add <file>`) grouped by concern; never run `git add -A` or `git add .` across mixed or untracked files.
 4. **Confirm before remote or cleanup actions**: Stop after local commits unless the user explicitly requested pushing, opening a PR, merging, or removing branches/worktrees.
@@ -38,7 +38,7 @@ Take a finished local working tree cleanly to a merged branch: isolated branch, 
 - Inspect `git status -sb`, `git branch -vv`, `git worktree list`, and `git remote -v`.
 - Separate files edited by the current task from pre-existing untracked files or sibling worktree leftovers. Never stage, stash-drop, or delete foreign files without explicit user confirmation.
 - Read `AGENTS.md` / `CONTRIBUTING.md` and `git log -n 10 --oneline` to match repository conventions and commit language.
-- If on a shared branch, check out a new `type/short-slug` branch before committing.
+- If on a shared branch, check out a new topic branch following the repository's branch naming convention (e.g., `feat/short-slug` or `feature/short-slug`) before committing.
 
 ### 2. Local Quality Gates
 Run the affected project checks using the repository's declared scripts:
@@ -52,7 +52,7 @@ Fix genuine failures cleanly before committing. Report exact commands and outcom
 ### 3. Atomic Commit Slicing & Diff Sanity Check
 - Inspect `git status --porcelain` and `git diff --stat`.
 - Verify no unintended untracked files, debug print statements, build artifacts, or accidental line-ending churn slipped into the staged set (let `.gitignore` and repo hooks enforce ignore/secret rules — do not open or print `.env` files).
-- Partition changes into logical commits ordered cleanly (e.g., `schema/core -> api -> ui -> tests/docs`), staging explicit paths per commit with Conventional Commits (`type(scope): summary`).
+- Partition changes into logical commits ordered cleanly (e.g., `schema/core -> api -> ui -> tests/docs`), staging explicit paths per commit in the repository's commit style (preferring Conventional Commits `type(scope): summary` when no convention is established).
 - Confirm `git status --porcelain` is clean for all task files.
 
 ### 4. Authorization Gate
