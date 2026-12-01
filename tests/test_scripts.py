@@ -272,6 +272,49 @@ class AnotherGuySessionTests(unittest.TestCase):
         self.assertIn("sessionId: rollout-2026-12-01T10-00-00-abc12345", clean)
         self.assertIn("bypass: normal_value", clean)
 
+    def test_curl_credential_redaction_without_touching_non_curl_flags(self) -> None:
+        raw = "\n".join(
+            [
+                "curl -u admin:MyCurlPass123 https://api.example.com",
+                'curl -sS -H "Accept: text/html; q=0.9" --user=admin:p@ss123 https://api.example.com',
+                'curl --user "admin:secret with spaces" https://api.example.com',
+                "curl -u :onlypass99 https://api.example.com",
+                "curl -U proxy:proxypw -u api:apipw https://api.example.com",
+                "curl -uadmin:attachedpw https://api.example.com",
+                "`curl -u mduser:mdpass https://api.example.com`",
+                "curl -u admin https://api.example.com",
+                "docker run -u 1000:1000 alpine && curl -u svc:svcpass https://api.example.com",
+                "curl -s https://example.com && docker run -u 1000:1000 alpine",
+                "Run: curl -u proseuser:prosepass https://api.example.com and docker run -u 1000:1000 alpine",
+            ]
+        )
+        clean, engine = read_session.redact_secrets_with_meta(raw, use_gitleaks=False)
+        self.assertEqual(engine, "built-in")
+        for leaked in (
+            "MyCurlPass123",
+            "p@ss123",
+            "secret with spaces",
+            "onlypass99",
+            "proxypw",
+            "apipw",
+            "attachedpw",
+            "mdpass",
+            "svcpass",
+            "prosepass",
+        ):
+            self.assertNotIn(leaked, clean, f"Failed to redact {leaked} in:\n{clean}")
+        self.assertIn("curl -u admin:[REDACTED] https://api.example.com", clean)
+        self.assertIn("--user=admin:[REDACTED]", clean)
+        self.assertIn('curl --user "admin:[REDACTED]" https://api.example.com', clean)
+        self.assertIn("curl -u :[REDACTED] https://api.example.com", clean)
+        self.assertIn("curl -U proxy:[REDACTED] -u api:[REDACTED] https://api.example.com", clean)
+        self.assertIn("curl -uadmin:[REDACTED] https://api.example.com", clean)
+        self.assertIn("`curl -u mduser:[REDACTED] https://api.example.com`", clean)
+        self.assertIn("curl -u admin https://api.example.com", clean)
+        self.assertIn("docker run -u 1000:1000 alpine && curl -u svc:[REDACTED]", clean)
+        self.assertIn("curl -s https://example.com && docker run -u 1000:1000 alpine", clean)
+        self.assertIn("Run: curl -u proseuser:[REDACTED] https://api.example.com and docker run -u 1000:1000 alpine", clean)
+
     def test_optional_gitleaks_layer_and_honest_digest_header(self) -> None:
         custom_secret = "vendor_custom_opaque_9988776655"
 
@@ -744,6 +787,8 @@ class DomRulerTests(unittest.TestCase):
   main { flex: 1; padding: 16px; min-width: 0; }
   .card { width: 100%; padding: 12px; border: 1px solid #ddd; border-radius: 25px; margin-bottom: 12px; }
   .inner { padding: 12px; border-radius: 12px; background: #f8f8f8; }
+  pre { border-radius: 6px; padding: 16px; background: #f6f8fa; overflow-x: auto; }
+  pre code { border-radius: 6px; background: transparent; }
 </style></head>
 <body>
   <aside><div class="group">
@@ -754,8 +799,35 @@ class DomRulerTests(unittest.TestCase):
   <main>
     <div class="card"><div class="inner">Aligned 1</div></div>
     <div class="card"><div class="inner">Aligned 2</div></div>
+    <pre><code>console.log("no false positive on transparent code");</code></pre>
     <input type="text" placeholder="Filter items..." />
   </main>
+</body></html>""",
+                encoding="utf-8",
+            )
+            radii_only_html = root / "radii-only.html"
+            radii_only_html.write_text(
+                """<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  .outer { border-radius: 12px; padding: 16px; background: #eee; width: 300px; }
+  .inner { border-radius: 12px; padding: 12px; background: #fff; }
+</style></head><body><div class="outer"><div class="inner">Non-concentric only</div></div></body></html>""",
+                encoding="utf-8",
+            )
+            nearmiss_only_html = root / "nearmiss-only.html"
+            nearmiss_only_html.write_text(
+                """<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  h1 { margin-left: 20px; }
+  .box { margin-left: 23px; width: 200px; height: 60px; background: #eee; }
+</style></head><body><h1>Title</h1><div class="box">Near miss 3px</div></body></html>""",
+                encoding="utf-8",
+            )
+            advisory_only_html = root / "advisory-only.html"
+            advisory_only_html.write_text(
+                """<!doctype html>
+<html><head><meta charset="utf-8"></head><body>
+  <form><label for="n">Name</label><input id="n" type="text" /></form>
 </body></html>""",
                 encoding="utf-8",
             )
@@ -764,7 +836,7 @@ class DomRulerTests(unittest.TestCase):
                 """
 const fs = require('fs');
 const { spawn } = require('child_process');
-const [chromePath, rulerPath, messyUrl, cleanUrl, portStr, profDir] = process.argv.slice(2);
+const [chromePath, rulerPath, messyUrl, cleanUrl, radiiUrl, nearmissUrl, advisoryUrl, portStr, profDir] = process.argv.slice(2);
 const port = Number(portStr);
 const rulerCode = fs.readFileSync(rulerPath, 'utf8');
 const chrome = spawn(chromePath, [
@@ -814,6 +886,9 @@ function clientOf(wsUrl) {
     const out = {
       messyMobile: await runOne(messyUrl, 390, 844, true),
       cleanMobile: await runOne(cleanUrl, 390, 844, true),
+      radiiOnly: await runOne(radiiUrl, 1280, 800, false),
+      nearmissOnly: await runOne(nearmissUrl, 1280, 800, false),
+      advisoryOnly: await runOne(advisoryUrl, 1280, 800, false),
     };
     console.log(JSON.stringify(out));
     c.close();
@@ -825,7 +900,19 @@ function clientOf(wsUrl) {
                 encoding="utf-8",
             )
             proc = subprocess.run(
-                [node, str(runner), chrome, str(DOM_RULER_PATH), messy_html.as_uri(), clean_html.as_uri(), str(port), str(root / "prof")],
+                [
+                    node,
+                    str(runner),
+                    chrome,
+                    str(DOM_RULER_PATH),
+                    messy_html.as_uri(),
+                    clean_html.as_uri(),
+                    radii_only_html.as_uri(),
+                    nearmiss_only_html.as_uri(),
+                    advisory_only_html.as_uri(),
+                    str(port),
+                    str(root / "prof"),
+                ],
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -835,6 +922,8 @@ function clientOf(wsUrl) {
 
             mm = payload["messyMobile"]
             self.assertFalse(mm["pass"], mm)
+            self.assertGreaterEqual(mm["blockingFailureCount"], 5, mm)
+            self.assertEqual(mm["advisoryWarningCount"], 1, mm)
             self.assertTrue(mm["viewport"]["hasHorizontalOverflow"], mm["viewport"])
             self.assertEqual(mm["viewport"]["width"], 390, mm["viewport"])
             self.assertGreaterEqual(mm["summary"]["horizontalOverflowCount"], 1, mm)
@@ -846,9 +935,29 @@ function clientOf(wsUrl) {
 
             cm = payload["cleanMobile"]
             self.assertTrue(cm["pass"], cm)
+            self.assertEqual(cm["blockingFailureCount"], 0, cm)
+            self.assertEqual(cm["advisoryWarningCount"], 0, cm)
             self.assertFalse(cm["viewport"]["hasHorizontalOverflow"], cm["viewport"])
             for k, v in cm["summary"].items():
                 self.assertEqual(v, 0, f"Unexpected non-zero {k} on clean page: {cm}")
+
+            ro = payload["radiiOnly"]
+            self.assertFalse(ro["pass"], ro)
+            self.assertEqual(ro["blockingFailureCount"], 1, ro)
+            self.assertEqual(ro["advisoryWarningCount"], 0, ro)
+            self.assertEqual(ro["summary"]["nonConcentricRadiiCount"], 1, ro)
+
+            nm = payload["nearmissOnly"]
+            self.assertFalse(nm["pass"], nm)
+            self.assertEqual(nm["blockingFailureCount"], 1, nm)
+            self.assertEqual(nm["advisoryWarningCount"], 0, nm)
+            self.assertEqual(nm["summary"]["leadingEdgeNearMissCount"], 1, nm)
+
+            ao = payload["advisoryOnly"]
+            self.assertTrue(ao["pass"], ao)
+            self.assertEqual(ao["blockingFailureCount"], 0, ao)
+            self.assertEqual(ao["advisoryWarningCount"], 1, ao)
+            self.assertEqual(ao["summary"]["missingPlaceholderCount"], 1, ao)
 
 
 if __name__ == "__main__":
