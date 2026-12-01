@@ -44,10 +44,10 @@ codex plugin add t4hd3r@skills
 
 ### Universal (`npx skills`)
 
-Works with Cursor, OpenCode, Gemini CLI, and other agents. Install globally (`-g`) so your current project directory stays clean (omit `-g` only if you want project-local `.agents/skills/` and `skills-lock.json`):
+Works with Cursor, OpenCode, Gemini CLI, and other agents. Install globally (`-g`) with `-y` to install all 5 skills non-interactively while keeping your current project directory clean (omit `-y` to pick individual skills interactively; omit `-g` only if you want project-local `.agents/skills/` and `skills-lock.json`):
 
 ```bash
-npx skills add T4HD3R/skills -g
+npx skills add T4HD3R/skills -g -y
 ```
 
 <details>

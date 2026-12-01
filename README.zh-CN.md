@@ -44,10 +44,10 @@ codex plugin add t4hd3r@skills
 
 ### 通用客户端（`npx skills`）
 
-适用于 Cursor、OpenCode、Gemini CLI 等客户端。默认加 `-g` 安装到全局目录，避免污染当前业务仓库（仅在需要项目级 `.agents/skills/` 与 `skills-lock.json` 时省略 `-g`）：
+适用于 Cursor、OpenCode、Gemini CLI 等客户端。默认加 `-g -y` 非交互安装全部 5 个技能到全局目录，避免污染当前业务仓库（如需交互勾选单个技能可省略 `-y`；仅在需要项目级 `.agents/skills/` 与 `skills-lock.json` 时省略 `-g`）：
 
 ```bash
-npx skills add T4HD3R/skills -g
+npx skills add T4HD3R/skills -g -y
 ```
 
 <details>
