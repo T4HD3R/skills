@@ -44,10 +44,10 @@ codex plugin add t4hd3r@skills
 
 ### Universal (`npx skills`)
 
-Works with Cursor, OpenCode, Gemini CLI, and other agents:
+Works with Cursor, OpenCode, Gemini CLI, and other agents. Install globally (`-g`) so your current project directory stays clean (omit `-g` only if you want project-local `.agents/skills/` and `skills-lock.json`):
 
 ```bash
-npx skills add T4HD3R/skills
+npx skills add T4HD3R/skills -g
 ```
 
 <details>
@@ -55,8 +55,11 @@ npx skills add T4HD3R/skills
 
 ```bash
 git clone https://github.com/T4HD3R/skills.git
+mkdir -p ~/.agents/skills
 cp -R skills/skills/* ~/.agents/skills/
 ```
+
+*(For Claude Code manual installs without `/plugin`, copy into `~/.claude/skills/` instead.)*
 
 </details>
 
@@ -70,7 +73,7 @@ cp -R skills/skills/* ~/.agents/skills/
 | [`polish-my-product`](./skills/polish-my-product/SKILL.md) | Removes template feel: structure first, aligned icon axes, concentric radii, plain copy, and live DOM ruler checks | `"polish this page"` / `"run the DOM ruler on alignment and radii"` |
 | [`johndoe-audit`](./skills/johndoe-audit/SKILL.md) | Zero-code, no-mock black-box test as a skeptical first-time user with a 90-second patience budget | `"run a John Doe audit"` / `"black-box test the live app without reading code"` |
 | [`create-pull-request`](./skills/create-pull-request/SKILL.md) | Isolated worktree rebase preflight, 30-second PRs, fail-closed preservation of bot blocks, and `P0/P1/P2` review triage | `"open a PR"` / `"run rebase preflight"` / `"triage PR review comments"` |
-| [`ship-it`](./skills/ship-it/SKILL.md) | Multi-worktree untracked-file guard, local quality gates, atomic Conventional Commits, CI watch, and clean merge | `"ship it"` / `"slice atomic commits"` / `"watch CI, merge, and clean stale worktrees"` |
+| [`ship-it`](./skills/ship-it/SKILL.md) | Multi-worktree untracked-file guard, local quality gates, atomic commits, CI watch, and clean merge | `"ship it"` / `"slice atomic commits"` / `"watch CI, merge, and clean stale worktrees"` |
 
 ---
 
@@ -94,7 +97,7 @@ Includes [`dom-ruler-audit.js`](./skills/polish-my-product/scripts/dom-ruler-aud
 
 - **`another-guy` (Handoff & Skeptical Takeover)**
   - **Outbound (Mode A)**: Writes goals, verified progress, and ruled-out dead ends to `<git-common-dir>/another-guy/latest.md` — shared across worktrees and harnesses while leaving `git status` clean.
-  - **Inbound (Mode B)**: [`read_session.py`](./skills/another-guy/scripts/read_session.py) reads Claude Code and Codex CLI logs (including streaming `.jsonl.zst` archives) or exported transcript files, resolves `--cwd .` strictly without falling back to another project, and masks cloud keys, JWTs, database URIs, and `*_PASSWORD=` assignments before text enters context.
+  - **Inbound (Mode B)**: [`read_session.py`](./skills/another-guy/scripts/read_session.py) reads Claude Code and Codex CLI logs (including streaming `.jsonl.zst` archives) or exported transcript files, resolves `--cwd .` strictly without falling back to another project, and applies layered best-effort secret redaction (structural RFC 3986 URI credential parsing including password-only `redis://:pass@host`, Gitleaks-aligned cloud/SaaS token patterns, entropy guards, plus an automatic `gitleaks` second pass when installed).
   - **Skeptical Takeover (Mode C)**: Treats another agent's PR summary and test claims as unverified hypotheses, audits against actual `git diff` and runtime behavior, and delivers a `Keep / Targeted Patch / Rebuild From Scratch` verdict.
 
 - **`johndoe-audit` (90-Second Black-Box Audit)**
@@ -102,7 +105,7 @@ Includes [`dom-ruler-audit.js`](./skills/polish-my-product/scripts/dom-ruler-aud
   - Only switches to Engineer Mode (Phase 2) if you ask to fix findings, reporting **Unit/Static**, **Live E2E**, and **Uncovered Boundaries** separately.
 
 - **`create-pull-request` & `ship-it` (Clean Separation of Duties)**
-  - **Non-overlapping triggers**: `ship-it` handles dirty working trees end-to-end (multi-worktree file guard -> local checks -> atomic commits -> CI watch -> confirmed merge & cleanup); `create-pull-request` focuses on PR quality (isolated worktree [`rebase_preflight.sh`](./skills/create-pull-request/scripts/rebase_preflight.sh) -> [`pr_check.py`](./skills/create-pull-request/scripts/pr_check.py) -> [`pr_publish.py`](./skills/create-pull-request/scripts/pr_publish.py) on GitHub/GHE or HTTPS-only Gitea with fail-closed preservation of automated review bot blocks).
+  - **Non-overlapping triggers**: `ship-it` handles dirty working trees end-to-end (multi-worktree file guard -> local checks -> atomic commits -> CI watch -> confirmed merge & cleanup); `create-pull-request` focuses on PR quality (isolated worktree [`rebase_preflight.sh`](./skills/create-pull-request/scripts/rebase_preflight.sh) -> [`pr_check.py`](./skills/create-pull-request/scripts/pr_check.py) -> [`pr_publish.py`](./skills/create-pull-request/scripts/pr_publish.py) on GitHub / GitHub Enterprise via `gh` CLI with fail-closed preservation of automated review bot blocks).
   - **Review Stop-Loss**: Batch-triages human or automated review bot rounds into `P0 (Must Fix) / P1 (Worth Fixing) / P2 (Decline with evidence)` and triggers a 2-round stop-loss rule to simplify upstream contracts instead of piling on defensive patches.
 
 ---

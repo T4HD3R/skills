@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hermetic unit tests for helper scripts bundled in T4HD3R/skills."""
+"""Hermetic unit and browser regression tests for helper scripts bundled in T4HD3R/skills."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,14 @@ DOM_RULER_PATH = SKILLS_DIR / "polish-my-product" / "scripts" / "dom-ruler-audit
 
 
 class PrCheckTests(unittest.TestCase):
-    def _run_check(self, title: str, body: str, branch: str = "") -> subprocess.CompletedProcess[str]:
+    def _run_check(
+        self,
+        title: str,
+        body: str,
+        branch: str = "",
+        convention: str = "",
+        repo_dir: str = "",
+    ) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as td:
             t_file = Path(td) / "title.txt"
             b_file = Path(td) / "body.md"
@@ -44,30 +52,73 @@ class PrCheckTests(unittest.TestCase):
             cmd = [sys.executable, "-B", str(PR_CHECK_PATH), "--title-file", str(t_file), "--body-file", str(b_file)]
             if branch:
                 cmd.extend(["--branch", branch])
+            if convention:
+                cmd.extend(["--convention", convention])
+            if repo_dir:
+                cmd.extend(["--repo-dir", repo_dir])
             return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
 
-    def test_valid_english_unicode_scopes_and_ticket_branches(self) -> None:
-        r_en = self._run_check("feat(api/auth): add OAuth PKCE flow", "**TL;DR**: Adds PKCE.", "feat/oauth-pkce")
+    def test_universal_defaults_allow_normal_titles_and_common_branches(self) -> None:
+        r_plain = self._run_check(
+            "Add rate limiting to login endpoint",
+            "Adds IP rate limiting to `/api/login`.",
+            branch="feature/login-rate-limit",
+        )
+        self.assertEqual(r_plain.returncode, 0, r_plain.stdout + r_plain.stderr)
+
+        r_en = self._run_check("feat(api/auth): add OAuth PKCE flow", "**TL;DR**: Adds PKCE.", branch="feat/oauth-pkce")
         self.assertEqual(r_en.returncode, 0, r_en.stdout + r_en.stderr)
 
-        r_zh = self._run_check("feat(定价): 支持阶梯折扣计算", "**TL;DR**: 支持阶梯折扣。", "fix/ENG-142-login")
+        r_zh = self._run_check("feat(定价): 支持阶梯折扣计算", "**TL;DR**: 支持阶梯折扣。", branch="bugfix/ENG-142-login")
         self.assertEqual(r_zh.returncode, 0, r_zh.stdout + r_zh.stderr)
 
-        r_nested = self._run_check("fix(ui): resolve narrow card overflow", "Summary text", "feat/PROJ-9/card-wrap")
-        self.assertEqual(r_nested.returncode, 0, r_nested.stdout + r_nested.stderr)
+        r_ticket = self._run_check("[PROJ-9] Resolve narrow card overflow", "Summary text", branch="PROJ-9/card-wrap")
+        self.assertEqual(r_ticket.returncode, 0, r_ticket.stdout + r_ticket.stderr)
 
-    def test_rejects_placeholders_long_titles_and_bad_branches(self) -> None:
+    def test_rejects_placeholders_long_titles_protected_and_invalid_branches(self) -> None:
         r_todo = self._run_check("fix(core): handle edge case", "TODO: fill details later")
         self.assertNotEqual(r_todo.returncode, 0)
 
         r_long = self._run_check("feat(core): " + "a" * 95, "Valid body")
         self.assertNotEqual(r_long.returncode, 0)
 
-        r_branch = self._run_check("fix(core): valid title", "Valid body", branch="Invalid_Branch")
-        self.assertNotEqual(r_branch.returncode, 0)
+        for bad_branch in ("main", "master", "release/1.2", "bad..branch", "has space", "trailing/"):
+            r_branch = self._run_check("Valid title", "Valid body", branch=bad_branch)
+            self.assertNotEqual(r_branch.returncode, 0, f"Expected failure for branch '{bad_branch}'")
 
         r_empty_scope = self._run_check("feat(   ): empty scope", "Valid body")
         self.assertNotEqual(r_empty_scope.returncode, 0)
+
+    def test_conventional_strict_and_auto_repo_detection(self) -> None:
+        r_strict_fail = self._run_check("Add rate limiting", "Valid body", convention="conventional")
+        self.assertNotEqual(r_strict_fail.returncode, 0)
+
+        r_strict_ok = self._run_check("feat(auth): add rate limiting", "Valid body", convention="conventional")
+        self.assertEqual(r_strict_ok.returncode, 0, r_strict_ok.stdout + r_strict_ok.stderr)
+
+        with tempfile.TemporaryDirectory() as td:
+            conv_repo = Path(td) / "conv"
+            free_repo = Path(td) / "free"
+            for repo, msgs in (
+                (conv_repo, ["feat: init", "fix(api): guard timeout", "docs: update readme"]),
+                (free_repo, ["Initial commit", "Add login page", "Update docs"]),
+            ):
+                repo.mkdir()
+                subprocess.run(["git", "-C", str(repo), "init"], check=True, capture_output=True)
+                subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test Dev"], check=True)
+                subprocess.run(["git", "-C", str(repo), "config", "user.email", "dev@example.com"], check=True)
+                for idx, msg in enumerate(msgs):
+                    (repo / f"f{idx}.txt").write_text(msg, encoding="utf-8")
+                    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+                    subprocess.run(["git", "-C", str(repo), "commit", "-m", msg], check=True, capture_output=True)
+
+            r_conv_warn = self._run_check("Add rate limiting", "Valid body", convention="auto", repo_dir=str(conv_repo))
+            self.assertEqual(r_conv_warn.returncode, 0)
+            self.assertIn("WARN:", r_conv_warn.stdout)
+
+            r_free_ok = self._run_check("Add rate limiting", "Valid body", convention="auto", repo_dir=str(free_repo))
+            self.assertEqual(r_free_ok.returncode, 0)
+            self.assertNotIn("WARN:", r_free_ok.stdout)
 
 
 class PrPublishTests(unittest.TestCase):
@@ -110,55 +161,34 @@ class PrPublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pr_publish.merge_pr_body(broken, "Should not overwrite")
 
-    def test_parse_remote_url_rejects_unconfigured_non_github_hosts(self) -> None:
-        clean_env = {k: v for k, v in os.environ.items() if k not in ("GH_HOST", "GITEA_HOST", "GITEA_BASE_URL")}
+    def test_parse_remote_url_github_and_ghe_only(self) -> None:
+        clean_env = {k: v for k, v in os.environ.items() if k != "GH_HOST"}
         with mock.patch.dict(os.environ, clean_env, clear=True):
             self.assertEqual(pr_publish.parse_remote_url("git@github.com:org/repo.git")["platform"], "github")
             self.assertEqual(
-                pr_publish.parse_remote_url("https://ghe.internal.example/org/repo.git", platform_override="github")[
-                    "platform"
-                ],
-                "github",
+                pr_publish.parse_remote_url(
+                    "https://ghe.internal.example/org/repo.git", hostname_override="ghe.internal.example"
+                )["host"],
+                "ghe.internal.example",
             )
-            # GitLab / Bitbucket / unconfigured hosts must NEVER default to Gitea
             with self.assertRaises(ValueError):
                 pr_publish.parse_remote_url("git@gitlab.com:org/repo.git")
             with self.assertRaises(ValueError):
                 pr_publish.parse_remote_url("https://bitbucket.org/org/repo.git")
             with self.assertRaises(ValueError):
-                pr_publish.parse_remote_url("ssh://git@gitea.example.com:2222/org/repo.git")
+                pr_publish.parse_remote_url("https://selfhosted.example.com/org/repo.git")
 
         with mock.patch.dict(os.environ, {**clean_env, "GH_HOST": "ghe.corp.example"}, clear=True):
-            self.assertEqual(pr_publish.parse_remote_url("git@ghe.corp.example:team/app.git")["platform"], "github")
-
-        with mock.patch.dict(os.environ, {**clean_env, "GITEA_BASE_URL": "https://gitea.example.com"}, clear=True):
-            self.assertEqual(
-                pr_publish.parse_remote_url("ssh://git@gitea.example.com:2222/org/repo.git")["platform"], "gitea"
-            )
-            with self.assertRaises(ValueError):
-                pr_publish.parse_remote_url("git@gitlab.com:org/repo.git")
-
-    def test_gitea_refuses_http_and_mismatched_hosts(self) -> None:
-        info_ssh = {"platform": "gitea", "host": "gitea.example.com", "owner": "org", "repo": "repo", "scheme": ""}
-        info_http = {"platform": "gitea", "host": "gitea.example.com", "owner": "org", "repo": "repo", "scheme": "http"}
-        clean_env = {k: v for k, v in os.environ.items() if k not in ("GITEA_BASE_URL", "GITEA_HOST")}
-
-        with mock.patch.dict(os.environ, clean_env, clear=True):
-            self.assertEqual(pr_publish.resolve_gitea_base_url(info_ssh), "https://gitea.example.com")
-            with self.assertRaises(ValueError):
-                pr_publish.resolve_gitea_base_url(info_http)
-            with self.assertRaises(ValueError):
-                pr_publish.resolve_gitea_base_url(info_ssh, override="http://gitea.example.com")
-            with self.assertRaises(ValueError):
-                pr_publish.resolve_gitea_base_url(info_ssh, override="https://other.example.com")
-            with self.assertRaises(ValueError):
-                pr_publish.gitea_request("http://gitea.example.com", "tok", "GET", "/version")
+            parsed = pr_publish.parse_remote_url("git@ghe.corp.example:team/app.git")
+            self.assertEqual(parsed["platform"], "github")
+            self.assertEqual(parsed["host"], "ghe.corp.example")
 
 
 class AnotherGuySessionTests(unittest.TestCase):
-    def test_secret_redaction_comprehensive(self) -> None:
+    def test_secret_redaction_comprehensive_including_password_only_uris_and_cloud_tokens(self) -> None:
         # Assemble synthetic secret fixtures dynamically so push-protection scanners never see raw literals.
         aws_key = "AKIA" + "IOSFODNN7EXAMPLE"
+        aliyun_key = "LTAI" + "5tAbCdEfGhIjKlMnOpQr"
         slack_tok = "-".join(["xoxb", "123456789012", "1234567890123", "abcdefghijklmnopqrstuvwx"])
         stripe_key = "sk_" + "live_" + "51AbCdEfGhIjKlMnOpQrStUvWxYz"
         google_key = "AIza" + "SyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe"
@@ -171,42 +201,105 @@ class AnotherGuySessionTests(unittest.TestCase):
         )
         openai_key = "sk-" + "proj-" + "1234567890abcdefghij"
         gh_tok = "ghp_" + "1234567890abcdefghijklmn"
+        hf_tok = "hf_" + "1234567890abcdefghijklmnopqrstuvwxyz"
+        sg_tok = "SG." + "1234567890abcdef" + "." + "1234567890abcdefghijklmnop"
         tg_tok = "123456789:" + "AAHgTuhKJcQlCqcAKDehjomHiJi6wFkBIZY"
+        high_entropy = "aZ9kL2mN8pQ4rS7tU1vW5xY3zB6c"
         raw = "\n".join(
             [
                 f"AWS={aws_key}",
+                f"ALIYUN={aliyun_key}",
                 f"SLACK={slack_tok}",
                 f"STRIPE={stripe_key}",
                 f"GOOGLE={google_key}",
                 f"JWT={jwt_tok}",
                 "DB=postgres://admin:秘密Pass123@db.internal:5432/app",
+                "REDIS=redis://:MyRedisPass123@127.0.0.1:6379/0",
+                "REDISS=rediss://:TopSecretRedisSSL@cache.example.com:6380/0.",
+                "MONGO=mongodb+srv://root:p@ss!99@cluster.example.net/prod?retryWrites=true",
+                "SSH_NO_PW=ssh://git@github.com/org/repo.git",
+                "HANDLE_URL=https://example.com/@alice/post",
                 "DATABASE_PASSWORD=supersecretdbpass",
+                'export MYSQL_PASSWORD="quoted secret with spaces"',
                 f"OPENAI={openai_key}",
                 f"GH={gh_tok}",
+                f"HF={hf_tok}",
+                f"SG={sg_tok}",
                 f"TG={tg_tok}",
                 "Authorization: Bearer abcdefghijklmnopqrstuvwx",
+                "X-API-Key: opaque_header_secret_12345",
+                f"CUSTOM_SIGNING_MATERIAL={high_entropy}",
                 "-----BEGIN PRIVATE KEY-----\nSECRETKEY\n-----END PRIVATE KEY-----",
+                "PWD=/Users/user/some-long-workspace-directory-name",
+                "sessionId: rollout-2026-12-01T10-00-00-abc12345",
                 "bypass: normal_value",
             ]
         )
-        clean = read_session.redact_secrets(raw)
+        clean, engine = read_session.redact_secrets_with_meta(raw, use_gitleaks=False)
+        self.assertEqual(engine, "built-in")
         for leaked in (
             aws_key,
+            aliyun_key,
             slack_tok[:16],
             stripe_key[:16],
             google_key[:16],
             jwt_tok[:24],
             "秘密Pass123",
+            "MyRedisPass123",
+            "TopSecretRedisSSL",
+            "p@ss!99",
             "supersecretdbpass",
+            "quoted secret with spaces",
             openai_key[:16],
             gh_tok[:14],
+            hf_tok[:16],
+            sg_tok[:16],
             "AAHgTuh",
             "abcdefghijklmnopqrstuvwx",
+            "opaque_header_secret_12345",
+            high_entropy,
             "SECRETKEY",
         ):
             self.assertNotIn(leaked, clean, f"Failed to redact {leaked} in:\n{clean}")
+
         self.assertIn("postgres://admin:[REDACTED]@db.internal:5432/app", clean)
+        self.assertIn("redis://:[REDACTED]@127.0.0.1:6379/0", clean)
+        self.assertIn("rediss://:[REDACTED]@cache.example.com:6380/0.", clean)
+        self.assertIn("mongodb+srv://root:[REDACTED]@cluster.example.net/prod?retryWrites=true", clean)
+        self.assertIn("ssh://git@github.com/org/repo.git", clean)
+        self.assertIn("https://example.com/@alice/post", clean)
+        self.assertIn("PWD=/Users/user/some-long-workspace-directory-name", clean)
+        self.assertIn("sessionId: rollout-2026-12-01T10-00-00-abc12345", clean)
         self.assertIn("bypass: normal_value", clean)
+
+    def test_optional_gitleaks_layer_and_honest_digest_header(self) -> None:
+        custom_secret = "vendor_custom_opaque_9988776655"
+
+        def fake_gitleaks_run(cmd, **kwargs):
+            report_path = Path(cmd[cmd.index("--report-path") + 1])
+            report_path.write_text(json.dumps([{"Secret": custom_secret}]), encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with mock.patch.object(read_session.shutil, "which", return_value="/usr/local/bin/gitleaks"):
+            with mock.patch.object(read_session.subprocess, "run", side_effect=fake_gitleaks_run):
+                redacted, engine = read_session.redact_secrets_with_meta(f"note: {custom_secret}")
+        self.assertEqual(engine, "built-in + gitleaks")
+        self.assertNotIn(custom_secret, redacted)
+        self.assertIn("[REDACTED_GITLEAKS]", redacted)
+
+        digest = read_session.format_digest(
+            {
+                "harness": "generic",
+                "id": "demo",
+                "cwd": "/tmp",
+                "path": "/tmp/demo.md",
+                "redaction_engine": "built-in + gitleaks",
+                "turns": [("EXCERPT", "hello")],
+                "files": [],
+            }
+        )
+        self.assertIn("built-in + gitleaks", digest)
+        self.assertIn("Best-Effort Redacted", digest)
 
     def test_cwd_dot_resolution_and_no_cross_project_leak(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -423,6 +516,44 @@ class AnotherGuySessionTests(unittest.TestCase):
 
 
 class RebasePreflightTests(unittest.TestCase):
+    def test_help_unknown_option_unborn_and_detached_head(self) -> None:
+        bash = shutil.which("bash")
+        if not bash or sys.platform == "win32":
+            self.skipTest("POSIX bash test skipped on Windows")
+
+        r_help = subprocess.run([bash, str(REBASE_PREFLIGHT_PATH), "--help"], capture_output=True, text=True)
+        self.assertEqual(r_help.returncode, 0, r_help.stdout + r_help.stderr)
+        self.assertIn("Usage: rebase_preflight.sh", r_help.stdout)
+
+        r_bad = subprocess.run([bash, str(REBASE_PREFLIGHT_PATH), "--unknown"], capture_output=True, text=True)
+        self.assertEqual(r_bad.returncode, 1)
+        self.assertIn("Unknown option", r_bad.stderr)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            origin = root / "origin.git"
+            unborn = root / "unborn"
+            subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+            unborn.mkdir()
+            subprocess.run(["git", "-C", str(unborn), "init"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(unborn), "remote", "add", "origin", str(origin)], check=True)
+
+            r_unborn = subprocess.run([bash, str(REBASE_PREFLIGHT_PATH), str(unborn)], capture_output=True, text=True)
+            self.assertEqual(r_unborn.returncode, 1)
+            self.assertIn("unborn HEAD", r_unborn.stdout)
+            self.assertNotIn("ambiguous argument", r_unborn.stderr)
+
+            subprocess.run(["git", "-C", str(unborn), "config", "user.name", "Test Dev"], check=True)
+            subprocess.run(["git", "-C", str(unborn), "config", "user.email", "dev@example.com"], check=True)
+            (unborn / "a.txt").write_text("hi\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(unborn), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(unborn), "commit", "-m", "init"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(unborn), "checkout", "--detach", "HEAD"], check=True, capture_output=True)
+
+            r_detached = subprocess.run([bash, str(REBASE_PREFLIGHT_PATH), str(unborn)], capture_output=True, text=True)
+            self.assertEqual(r_detached.returncode, 1)
+            self.assertIn("Detached HEAD", r_detached.stdout)
+
     def test_rebase_preflight_outputs_english_and_detects_conflict(self) -> None:
         bash = shutil.which("bash")
         if not bash or sys.platform == "win32":
@@ -519,13 +650,205 @@ class RepoValidatorTests(unittest.TestCase):
             self.assertIn("Plugin name mismatch", joined)
 
 
-class DomRulerSyntaxTests(unittest.TestCase):
+def _find_chrome_binary() -> str | None:
+    candidates = [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        shutil.which("google-chrome"),
+        shutil.which("chromium"),
+        shutil.which("chromium-browser"),
+    ]
+    for cand in candidates:
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def _pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+class DomRulerTests(unittest.TestCase):
     def test_node_syntax_if_available(self) -> None:
         node = shutil.which("node")
         if not node:
             self.skipTest("node not installed")
         proc = subprocess.run([node, "--check", str(DOM_RULER_PATH)], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_dom_ruler_in_headless_chrome_if_available(self) -> None:
+        node = shutil.which("node")
+        chrome = _find_chrome_binary()
+        if not node or not chrome or sys.platform == "win32":
+            self.skipTest("node + local Chrome/Chromium required for browser regression test")
+
+        # Require Node 22+ built-in WebSocket and fetch.
+        ver = subprocess.run([node, "-e", "console.log(typeof WebSocket, typeof fetch)"], capture_output=True, text=True)
+        if "function function" not in ver.stdout:
+            self.skipTest("Node built-in WebSocket/fetch not available")
+
+        port = _pick_free_port()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            messy_html = root / "messy.html"
+            messy_html.write_text(
+                """<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  body { margin: 0; font-family: sans-serif; display: flex; }
+  aside { width: 64px; background: #f4f4f5; padding: 16px 0; display: flex; flex-direction: column; align-items: center; gap: 16px; }
+  aside svg { width: 20px; height: 20px; display: block; }
+  aside svg.drifted { transform: translateX(4px); }
+  main { flex: 1; padding: 24px; }
+  .card-a { width: 260px; padding: 16px; background: #fff; border: 1px solid #ddd; border-radius: 12px; margin-bottom: 12px; }
+  .card-b { width: 260px; padding: 16px; background: #fff; border: 1px solid #ddd; border-radius: 12px; margin-left: 3px; margin-bottom: 12px; }
+  .bad-outer { padding: 12px; border-radius: 12px; border: 1px solid #ccc; width: 260px; margin-bottom: 12px; }
+  .bad-inner { padding: 12px; border-radius: 12px; background: #eef; }
+  .good-outer { padding: 12px; border-radius: 25px; border: 1px solid #ccc; width: 260px; margin-bottom: 12px; }
+  .good-inner { padding: 12px; border-radius: 12px; background: #efe; }
+  .wide { width: 460px; background: #fee; padding: 8px; }
+</style></head>
+<body>
+  <aside>
+    <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/></svg>
+    <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/></svg>
+    <svg class="drifted" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/></svg>
+    <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/></svg>
+  </aside>
+  <main>
+    <div class="card-a">Card A</div>
+    <div class="card-b">Card B</div>
+    <div class="bad-outer"><div class="bad-inner">Bad</div></div>
+    <div class="good-outer"><div class="good-inner">Good</div></div>
+    <div class="wide">Wide overflow</div>
+    <a href="#x"><button type="button">Nested</button></a>
+    <input type="text" name="missing" />
+    <input type="text" name="ok" placeholder="Search" />
+  </main>
+</body></html>""",
+                encoding="utf-8",
+            )
+            clean_html = root / "clean.html"
+            clean_html.write_text(
+                """<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: sans-serif; display: flex; }
+  aside { width: 56px; padding: 12px 0; }
+  .group { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  .group a { display: flex; width: 24px; height: 24px; align-items: center; justify-content: center; }
+  .group svg { width: 18px; height: 18px; }
+  main { flex: 1; padding: 16px; min-width: 0; }
+  .card { width: 100%; padding: 12px; border: 1px solid #ddd; border-radius: 25px; margin-bottom: 12px; }
+  .inner { padding: 12px; border-radius: 12px; background: #f8f8f8; }
+</style></head>
+<body>
+  <aside><div class="group">
+    <a href="#1"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/></svg></a>
+    <a href="#2"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/></svg></a>
+    <a href="#3"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/></svg></a>
+  </div></aside>
+  <main>
+    <div class="card"><div class="inner">Aligned 1</div></div>
+    <div class="card"><div class="inner">Aligned 2</div></div>
+    <input type="text" placeholder="Filter items..." />
+  </main>
+</body></html>""",
+                encoding="utf-8",
+            )
+            runner = root / "runner.js"
+            runner.write_text(
+                """
+const fs = require('fs');
+const { spawn } = require('child_process');
+const [chromePath, rulerPath, messyUrl, cleanUrl, portStr, profDir] = process.argv.slice(2);
+const port = Number(portStr);
+const rulerCode = fs.readFileSync(rulerPath, 'utf8');
+const chrome = spawn(chromePath, [
+  '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profDir}`,
+  '--no-first-run', '--no-default-browser-check', 'about:blank'
+], { stdio: 'ignore' });
+
+async function waitCdp() {
+  for (let i = 0; i < 60; i++) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/json/list`);
+      if (r.ok) {
+        const p = (await r.json()).find(t => t.type === 'page' && t.webSocketDebuggerUrl);
+        if (p) return p.webSocketDebuggerUrl;
+      }
+    } catch {}
+    await new Promise(r => setTimeout(r, 150));
+  }
+  throw new Error('Chrome CDP did not start');
+}
+function clientOf(wsUrl) {
+  return new Promise((res, rej) => {
+    const ws = new WebSocket(wsUrl);
+    let id = 0; const m = new Map();
+    ws.onopen = () => res({
+      send(method, params = {}) {
+        return new Promise((a, b) => { const c = ++id; m.set(c, { a, b }); ws.send(JSON.stringify({ id: c, method, params })); });
+      },
+      close() { ws.close(); }
+    });
+    ws.onerror = rej;
+    ws.onmessage = e => { const d = JSON.parse(e.data); if (d.id && m.has(d.id)) { const { a, b } = m.get(d.id); m.delete(d.id); d.error ? b(d.error) : a(d.result); } };
+  });
+}
+(async () => {
+  try {
+    const c = await clientOf(await waitCdp());
+    await c.send('Page.enable');
+    const runOne = async (url, width, height, mobile) => {
+      await c.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
+      await c.send('Page.navigate', { url });
+      await new Promise(r => setTimeout(r, 600));
+      const res = await c.send('Runtime.evaluate', { expression: rulerCode, returnByValue: true, awaitPromise: true });
+      if (res.exceptionDetails) throw new Error(JSON.stringify(res.exceptionDetails));
+      return res.result.value;
+    };
+    const out = {
+      messyMobile: await runOne(messyUrl, 390, 844, true),
+      cleanMobile: await runOne(cleanUrl, 390, 844, true),
+    };
+    console.log(JSON.stringify(out));
+    c.close();
+  } finally {
+    chrome.kill('SIGTERM');
+  }
+})();
+""",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [node, str(runner), chrome, str(DOM_RULER_PATH), messy_html.as_uri(), clean_html.as_uri(), str(port), str(root / "prof")],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            payload = json.loads(proc.stdout)
+
+            mm = payload["messyMobile"]
+            self.assertFalse(mm["pass"], mm)
+            self.assertTrue(mm["viewport"]["hasHorizontalOverflow"], mm["viewport"])
+            self.assertEqual(mm["viewport"]["width"], 390, mm["viewport"])
+            self.assertGreaterEqual(mm["summary"]["horizontalOverflowCount"], 1, mm)
+            self.assertEqual(mm["summary"]["verticalIconAxisMismatchCount"], 1, mm)
+            self.assertGreaterEqual(mm["summary"]["leadingEdgeNearMissCount"], 1, mm)
+            self.assertEqual(mm["summary"]["nonConcentricRadiiCount"], 1, mm)
+            self.assertEqual(mm["summary"]["nestedInteractiveCount"], 1, mm)
+            self.assertEqual(mm["summary"]["missingPlaceholderCount"], 1, mm)
+
+            cm = payload["cleanMobile"]
+            self.assertTrue(cm["pass"], cm)
+            self.assertFalse(cm["viewport"]["hasHorizontalOverflow"], cm["viewport"])
+            for k, v in cm["summary"].items():
+                self.assertEqual(v, 0, f"Unexpected non-zero {k} on clean page: {cm}")
 
 
 if __name__ == "__main__":

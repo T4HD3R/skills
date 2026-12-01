@@ -44,10 +44,10 @@ codex plugin add t4hd3r@skills
 
 ### 通用客户端（`npx skills`）
 
-适用于 Cursor、OpenCode、Gemini CLI 等客户端：
+适用于 Cursor、OpenCode、Gemini CLI 等客户端。默认加 `-g` 安装到全局目录，避免污染当前业务仓库（仅在需要项目级 `.agents/skills/` 与 `skills-lock.json` 时省略 `-g`）：
 
 ```bash
-npx skills add T4HD3R/skills
+npx skills add T4HD3R/skills -g
 ```
 
 <details>
@@ -55,8 +55,11 @@ npx skills add T4HD3R/skills
 
 ```bash
 git clone https://github.com/T4HD3R/skills.git
+mkdir -p ~/.agents/skills
 cp -R skills/skills/* ~/.agents/skills/
 ```
+
+*（如为 Claude Code 手动复制安装而非使用 `/plugin`，请将目标目录改为 `~/.claude/skills/`。）*
 
 </details>
 
@@ -94,7 +97,7 @@ cp -R skills/skills/* ~/.agents/skills/
 
 - **`another-guy`（跨工具交接与质疑重审）**
   - **交棒（Mode A）**：把目标、已确认进度和踩过的死胡同写进 `<git-common-dir>/another-guy/latest.md`，跨 Worktree 与客户端通用，`git status` 保持干净。
-  - **接棒（Mode B）**：内置 [`read_session.py`](./skills/another-guy/scripts/read_session.py) 直接读取 Claude Code 与 Codex CLI（含 `.jsonl.zst` 归档流式解压）或导出的会话文件，自动按当前目录过滤（找不到直接报错，绝不串读别的项目），并在进入上下文前对常见密钥、JWT、数据库连接串与 `*_PASSWORD=` 自动脱敏。
+  - **接棒（Mode B）**：内置 [`read_session.py`](./skills/another-guy/scripts/read_session.py) 直接读取 Claude Code 与 Codex CLI（含 `.jsonl.zst` 归档流式解压）或导出的会话文件，自动按当前目录过滤（找不到直接报错，绝不串读别的项目），并在进入上下文前执行双层尽力脱敏（基于 `urlsplit` 的结构化 URI 密码脱敏，覆盖 `redis://:pass@host` 等无用户名写法；对标 Gitleaks 的主流云/SaaS Token 规则与高熵兜底；本机已装 `gitleaks` 时自动触发二次扫描）。
   - **质疑接管（Mode C）**：把前任 Agent 的 PR 摘要和测试汇报先当作待验证假设，对照真实 `git diff` 与运行结果给出 `Keep / Targeted Patch / Rebuild From Scratch` 裁决。
 
 - **`johndoe-audit`（90 秒黑盒真链路验收）**
@@ -102,7 +105,7 @@ cp -R skills/skills/* ~/.agents/skills/
   - 只有在你明确要求修复时，才切入 Phase 2 查源码并按**单测 / 真链路 E2E / 未覆盖边界**分层回报。
 
 - **`create-pull-request` 与 `ship-it`（职责分离的安全交付）**
-  - **分工明确不冲突**：`ship-it` 管脏工作区收尾（隔离多 Worktree 外来文件 → 本地门禁 → 拆原子提交 → 盯 CI → 确认后合并清理）；`create-pull-request` 管 PR 本身（隔离 Worktree 试跑 [`rebase_preflight.sh`](./skills/create-pull-request/scripts/rebase_preflight.sh) 绝不改当前分支 → [`pr_check.py`](./skills/create-pull-request/scripts/pr_check.py) 校验 → [`pr_publish.py`](./skills/create-pull-request/scripts/pr_publish.py) 发布并 fail-closed 保留各类自动化评审机器人的生成区块）。
+  - **分工明确不冲突**：`ship-it` 管脏工作区收尾（隔离多 Worktree 外来文件 → 本地门禁 → 拆原子提交 → 盯 CI → 确认后合并清理）；`create-pull-request` 管 PR 本身（隔离 Worktree 试跑 [`rebase_preflight.sh`](./skills/create-pull-request/scripts/rebase_preflight.sh) 绝不改当前分支 → [`pr_check.py`](./skills/create-pull-request/scripts/pr_check.py) 通用机械校验 → [`pr_publish.py`](./skills/create-pull-request/scripts/pr_publish.py) 经由官方 `gh` CLI 发布 GitHub / GitHub Enterprise PR 并 fail-closed 保留自动化评审机器人的生成区块）。
   - **防评审无限套娃**：不管是人工评审还是各类自动评审机器人，都先按 `P0（必修）/ P1（值得修）/ P2（带依据拒绝）` 批量分拣后一次修完；同一块兼容分支连续两轮被挑刺时停止打补丁，回到上游简化契约。
 
 ---

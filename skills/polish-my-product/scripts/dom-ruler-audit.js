@@ -12,9 +12,19 @@
  *   console.log('Height delta:', Math.abs((hAfter ?? 0) - (hBefore ?? 0)));
  */
 (() => {
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  const docScrollWidth = document.documentElement.scrollWidth;
+  const innerW = window.innerWidth;
+  const clientW = document.documentElement.clientWidth || innerW;
+  const vvW = window.visualViewport ? Math.round(window.visualViewport.width) : clientW;
+  const vvH = window.visualViewport ? Math.round(window.visualViewport.height) : window.innerHeight;
+  const vvScale = window.visualViewport ? window.visualViewport.scale : 1;
+  // In mobile emulation, an overflowing element inflates window.innerWidth while clientWidth/visualViewport stay at device width.
+  const vw = Math.min(clientW, vvW);
+  const vh = vvH;
+  const docScrollWidth = Math.max(
+    document.documentElement.scrollWidth,
+    document.body ? document.body.scrollWidth : 0
+  );
+  const hasHorizontalOverflow = docScrollWidth > vw + 1 || vvScale < 0.99;
 
   function classListOf(el) {
     if (!el) return "";
@@ -46,11 +56,24 @@
     return r.width > 0.5 && r.height > 0.5;
   }
 
-  // 1. Horizontal overflow check
+  function isClippedHorizontally(el) {
+    let cur = el.parentElement;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const s = window.getComputedStyle(cur);
+      if (s.overflowX === "hidden" || s.overflowX === "clip" || s.overflowX === "auto" || s.overflowX === "scroll") {
+        const cr = cur.getBoundingClientRect();
+        if (cr.right <= vw + 1.5 && cr.left >= -1.5) return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  // 1. Horizontal overflow check (works in both desktop narrow resize and mobile device emulation)
   const overflowingElements = [];
-  if (docScrollWidth > vw + 1) {
+  if (hasHorizontalOverflow) {
     for (const el of document.querySelectorAll("body *")) {
-      if (!isVisible(el)) continue;
+      if (!isVisible(el) || isClippedHorizontally(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.right > vw + 1.5 || r.left < -1.5) {
         overflowingElements.push({
@@ -65,62 +88,118 @@
   }
 
   // 2. Vertical icon center-axis alignment inside navs, lists, menus, sidebars
-  const verticalIconAxes = [];
-  const axisContainers = document.querySelectorAll("nav, ul, ol, [role='menu'], [role='listbox'], aside");
-  for (const container of axisContainers) {
-    if (!isVisible(container)) continue;
-    const items = Array.from(container.children).filter(isVisible);
-    if (items.length < 3) continue;
-    const iconPoints = [];
-    for (const item of items) {
-      // Pick first visible SVG inside each direct item (skip large decorative charts > 48px)
-      const svg = Array.from(item.querySelectorAll("svg")).find((s) => {
-        if (!isVisible(s)) return false;
-        const sr = s.getBoundingClientRect();
-        return sr.width >= 8 && sr.width <= 40 && sr.height >= 8 && sr.height <= 40;
-      });
-      if (!svg) continue;
-      const sr = svg.getBoundingClientRect();
-      const ir = item.getBoundingClientRect();
-      // Only group vertically stacked items (rough vertical separation)
-      iconPoints.push({
-        selector: selectorOf(item),
-        itemTop: Math.round(ir.top * 10) / 10,
-        centerX: Math.round((sr.left + sr.width / 2) * 10) / 10,
-        width: Math.round(sr.width * 10) / 10,
-      });
-    }
-    if (iconPoints.length < 3) continue;
-    // Check that items are vertically stacked rather than a horizontal row
-    const distinctRows = new Set(iconPoints.map((p) => Math.round(p.itemTop / 12)));
-    if (distinctRows.size < 3) continue;
+  const AXIS_CONTAINER_SELECTOR = "nav, ul, ol, [role='menu'], [role='listbox'], aside";
 
-    const xs = iconPoints.map((p) => p.centerX);
-    const minX = Math.min(...xs);
-    const maxX = Math.max(...xs);
-    const delta = Math.round((maxX - minX) * 10) / 10;
-    if (delta > 1.0) {
-      verticalIconAxes.push({
-        container: selectorOf(container),
-        itemCount: iconPoints.length,
-        minCenterX: minX,
-        maxCenterX: maxX,
-        deltaPx: delta,
-        sampleItems: iconPoints.slice(0, 6),
-      });
+  function isIconSvg(el) {
+    if (!el || el.tagName.toLowerCase() !== "svg" || !isVisible(el)) return false;
+    const sr = el.getBoundingClientRect();
+    return sr.width >= 8 && sr.width <= 40 && sr.height >= 8 && sr.height <= 40;
+  }
+
+  function findItemIcon(item) {
+    if (isIconSvg(item)) return item;
+    return Array.from(item.querySelectorAll("svg")).find(isIconSvg) || null;
+  }
+
+  function collectAxisGroups(container) {
+    const direct = Array.from(container.children).filter(isVisible);
+    const directWithIcons = direct.filter((child) => Boolean(findItemIcon(child)));
+    if (directWithIcons.length >= 3) {
+      return [{ host: container, items: direct }];
+    }
+    // Support common React/Tailwind single-column wrappers inside <aside>/<nav> (e.g. aside > div > a > svg)
+    const groups = [];
+    const queue = direct
+      .filter((child) => !child.matches(AXIS_CONTAINER_SELECTOR))
+      .map((el) => ({ el, depth: 1 }));
+    while (queue.length > 0) {
+      const { el, depth } = queue.shift();
+      const children = Array.from(el.children).filter(isVisible);
+      const withIcons = children.filter((c) => Boolean(findItemIcon(c)));
+      if (withIcons.length >= 3) {
+        groups.push({ host: el, items: children });
+        continue;
+      }
+      if (depth < 2) {
+        for (const c of children) {
+          if (!c.matches(AXIS_CONTAINER_SELECTOR)) {
+            queue.push({ el: c, depth: depth + 1 });
+          }
+        }
+      }
+    }
+    return groups;
+  }
+
+  const verticalIconAxes = [];
+  const seenAxisHosts = new Set();
+  for (const container of document.querySelectorAll(AXIS_CONTAINER_SELECTOR)) {
+    if (!isVisible(container)) continue;
+    for (const { host, items } of collectAxisGroups(container)) {
+      if (seenAxisHosts.has(host)) continue;
+      seenAxisHosts.add(host);
+      const iconPoints = [];
+      for (const item of items) {
+        const svg = findItemIcon(item);
+        if (!svg) continue;
+        const sr = svg.getBoundingClientRect();
+        const ir = item.getBoundingClientRect();
+        iconPoints.push({
+          selector: selectorOf(item),
+          itemTop: Math.round(ir.top * 10) / 10,
+          centerX: Math.round((sr.left + sr.width / 2) * 10) / 10,
+          width: Math.round(sr.width * 10) / 10,
+        });
+      }
+      if (iconPoints.length < 3) continue;
+      // Require vertically stacked single-column items (skip horizontal rows and multi-column grids)
+      const distinctRows = new Set(iconPoints.map((p) => Math.round(p.itemTop / 12)));
+      if (distinctRows.size < 3 || distinctRows.size < iconPoints.length - 1) continue;
+
+      const xs = iconPoints.map((p) => p.centerX);
+      const minX = Math.min(...xs);
+      const maxX = Math.max(...xs);
+      const delta = Math.round((maxX - minX) * 10) / 10;
+      if (delta > 1.0 && delta <= 24.0) {
+        verticalIconAxes.push({
+          container: selectorOf(host === container ? container : host),
+          itemCount: iconPoints.length,
+          minCenterX: minX,
+          maxCenterX: maxX,
+          deltaPx: delta,
+          sampleItems: iconPoints.slice(0, 6),
+        });
+      }
     }
   }
 
-  // 3. Leading-edge ruler near-misses (1px..6px drift among major blocks in main/body)
+  // 3. Leading-edge ruler near-misses (1px..6px drift among major blocks/cards in main/body)
+  function isVisualCardBlock(el) {
+    if (el.tagName.toLowerCase() !== "div") return true;
+    const s = window.getComputedStyle(el);
+    const hasBorder = (parseFloat(s.borderLeftWidth) || 0) > 0 && s.borderLeftStyle !== "none";
+    const hasBg = s.backgroundColor && s.backgroundColor !== "rgba(0, 0, 0, 0)" && s.backgroundColor !== "transparent";
+    const hasShadow = s.boxShadow && s.boxShadow !== "none";
+    return hasBorder || hasBg || hasShadow;
+  }
+
   const rootZone = document.querySelector("main") || document.body;
   const edgeMap = new Map();
-  for (const el of rootZone.querySelectorAll("h1, h2, h3, section, article, form, [role='region']")) {
+  const blockCandidates = new Set(
+    rootZone.querySelectorAll("h1, h2, h3, section, article, form, [role='region'], div")
+  );
+  for (const el of blockCandidates) {
     if (!isVisible(el)) continue;
+    if (el.closest("table")) continue;
+    if (el.tagName.toLowerCase() === "div") {
+      const isDirectMainBlock = el.parentElement === rootZone && rootZone.tagName.toLowerCase() === "main";
+      if (!isDirectMainBlock && !isVisualCardBlock(el)) continue;
+    }
     const r = el.getBoundingClientRect();
-    if (r.width < 120) continue;
+    if (r.width < 120 || r.height < 20) continue;
     const edge = Math.round(r.left * 10) / 10;
     if (!edgeMap.has(edge)) edgeMap.set(edge, []);
-    edgeMap.get(edge).push(selectorOf(el));
+    edgeMap.get(edge).push(el);
   }
   const sortedEdges = Array.from(edgeMap.keys()).sort((a, b) => a - b);
   const leadingEdgeNearMisses = [];
@@ -129,17 +208,22 @@
     const b = sortedEdges[i + 1];
     const diff = Math.round((b - a) * 10) / 10;
     if (diff >= 1.0 && diff <= 6.0) {
+      const elsA = edgeMap.get(a);
+      const elsB = edgeMap.get(b);
+      // Skip pairs where every element on edge B is intentionally inset inside an element on edge A.
+      const purelyNested = elsB.every((child) => elsA.some((parent) => parent.contains(child)));
+      if (purelyNested) continue;
       leadingEdgeNearMisses.push({
         edgeA: a,
         edgeB: b,
         driftPx: diff,
-        samplesA: edgeMap.get(a).slice(0, 3),
-        samplesB: edgeMap.get(b).slice(0, 3),
+        samplesA: elsA.slice(0, 3).map(selectorOf),
+        samplesB: elsB.slice(0, 3).map(selectorOf),
       });
     }
   }
 
-  // 4. Non-concentric nested border radii (outerRadius != innerRadius + padding within 3px)
+  // 4. Non-concentric nested border radii (outerRadius != innerRadius + padding + border within 3px)
   const nonConcentricRadii = [];
   for (const parent of document.querySelectorAll("body *")) {
     if (!isVisible(parent)) continue;
@@ -230,9 +314,19 @@
   };
 
   return {
-    viewport: { width: vw, height: vh, scrollWidth: docScrollWidth, hasHorizontalOverflow: docScrollWidth > vw + 1 },
+    viewport: {
+      width: vw,
+      height: vh,
+      innerWidth: innerW,
+      clientWidth: clientW,
+      visualViewportWidth: vvW,
+      visualViewportScale: Math.round(vvScale * 100) / 100,
+      scrollWidth: docScrollWidth,
+      hasHorizontalOverflow,
+    },
     summary,
     pass:
+      !hasHorizontalOverflow &&
       summary.horizontalOverflowCount === 0 &&
       summary.verticalIconAxisMismatchCount === 0 &&
       summary.nestedInteractiveCount === 0,

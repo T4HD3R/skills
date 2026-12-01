@@ -5,11 +5,59 @@
 
 set -euo pipefail
 
+usage() {
+  cat <<'EOF'
+Usage: rebase_preflight.sh [repo] [remote] [base]
+
+Dry-run a rebase in an isolated temporary worktree without modifying the current branch.
+
+Arguments:
+  repo    Path to Git repository (default: .)
+  remote  Git remote name (default: origin)
+  base    Base ref to rebase onto (default: auto-detected remote HEAD, main, or master)
+
+Options:
+  -h, --help  Show this help message and exit
+
+Exit codes:
+  0  Up-to-date or clean rebase
+  2  Merge conflicts detected (current branch untouched)
+  1  Error or invalid repository state
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "ERROR: Unknown option '$1'" >&2
+      echo >&2
+      usage >&2
+      exit 1
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
 repo="${1:-.}"
 remote="${2:-origin}"
 base_arg="${3:-}"
 
-cd "$repo"
+if [ ! -d "$repo" ]; then
+  echo "ERROR: Directory not found: $repo"
+  exit 1
+fi
+
+cd -- "$repo"
 
 if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo "ERROR: Not a Git repository: $repo"
@@ -18,6 +66,11 @@ fi
 
 if ! git remote get-url "$remote" >/dev/null 2>&1; then
   echo "ERROR: Remote '$remote' not found"
+  exit 1
+fi
+
+if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
+  echo "ERROR: Repository has no commits yet (unborn HEAD); create an initial commit first"
   exit 1
 fi
 
