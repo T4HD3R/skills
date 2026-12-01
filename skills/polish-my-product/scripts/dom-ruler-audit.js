@@ -173,14 +173,28 @@
     }
   }
 
+  function isTransparentColor(color) {
+    if (!color || color === "transparent" || color === "rgba(0, 0, 0, 0)") return true;
+    const m = color.match(/rgba?\([^)]*[,/]\s*([0-9.]+)\s*\)/);
+    return Boolean(m && parseFloat(m[1]) === 0);
+  }
+
+  function hasVisibleSurface(el) {
+    const tag = el.tagName.toLowerCase();
+    if (tag === "img" || tag === "video" || tag === "canvas" || tag === "iframe") return true;
+    const s = window.getComputedStyle(el);
+    const hasBg = !isTransparentColor(s.backgroundColor) || (Boolean(s.backgroundImage) && s.backgroundImage !== "none");
+    const hasBorder =
+      ((parseFloat(s.borderTopWidth) || 0) > 0 && s.borderTopStyle !== "none" && !isTransparentColor(s.borderTopColor)) ||
+      ((parseFloat(s.borderLeftWidth) || 0) > 0 && s.borderLeftStyle !== "none" && !isTransparentColor(s.borderLeftColor));
+    const hasShadow = Boolean(s.boxShadow) && s.boxShadow !== "none";
+    return hasBg || hasBorder || hasShadow;
+  }
+
   // 3. Leading-edge ruler near-misses (1px..6px drift among major blocks/cards in main/body)
   function isVisualCardBlock(el) {
     if (el.tagName.toLowerCase() !== "div") return true;
-    const s = window.getComputedStyle(el);
-    const hasBorder = (parseFloat(s.borderLeftWidth) || 0) > 0 && s.borderLeftStyle !== "none";
-    const hasBg = s.backgroundColor && s.backgroundColor !== "rgba(0, 0, 0, 0)" && s.backgroundColor !== "transparent";
-    const hasShadow = s.boxShadow && s.boxShadow !== "none";
-    return hasBorder || hasBg || hasShadow;
+    return hasVisibleSurface(el);
   }
 
   const rootZone = document.querySelector("main") || document.body;
@@ -224,9 +238,10 @@
   }
 
   // 4. Non-concentric nested border radii (outerRadius != innerRadius + padding + border within 3px)
+  // Only compare elements that both render a visible surface so borderless/transparent children (e.g. `pre > code`) are not flagged.
   const nonConcentricRadii = [];
   for (const parent of document.querySelectorAll("body *")) {
-    if (!isVisible(parent)) continue;
+    if (!isVisible(parent) || !hasVisibleSurface(parent)) continue;
     const ps = window.getComputedStyle(parent);
     const outerR = parseFloat(ps.borderTopLeftRadius) || 0;
     const pad = Math.min(
@@ -238,7 +253,7 @@
     const borderW = parseFloat(ps.borderTopWidth) || 0;
     if (outerR < 6 || pad < 4 || pad > 24) continue;
     for (const child of parent.children) {
-      if (!isVisible(child)) continue;
+      if (!isVisible(child) || !hasVisibleSurface(child)) continue;
       const cs = window.getComputedStyle(child);
       const innerR = parseFloat(cs.borderTopLeftRadius) || 0;
       if (innerR < 4) continue;
@@ -313,6 +328,16 @@
     nestedInteractiveCount: nestedInteractive.length,
   };
 
+  // Blocking checks gate `pass`; placeholder & overscroll findings stay explicit advisories.
+  const blockingFailureCount =
+    (hasHorizontalOverflow ? Math.max(1, summary.horizontalOverflowCount) : 0) +
+    summary.verticalIconAxisMismatchCount +
+    summary.leadingEdgeNearMissCount +
+    summary.nonConcentricRadiiCount +
+    summary.nestedInteractiveCount;
+  const advisoryWarningCount =
+    summary.missingPlaceholderCount + summary.missingOverscrollContainCount;
+
   return {
     viewport: {
       width: vw,
@@ -325,11 +350,9 @@
       hasHorizontalOverflow,
     },
     summary,
-    pass:
-      !hasHorizontalOverflow &&
-      summary.horizontalOverflowCount === 0 &&
-      summary.verticalIconAxisMismatchCount === 0 &&
-      summary.nestedInteractiveCount === 0,
+    blockingFailureCount,
+    advisoryWarningCount,
+    pass: blockingFailureCount === 0,
     overflowingElements,
     verticalIconAxes,
     leadingEdgeNearMisses: leadingEdgeNearMisses.slice(0, 15),
