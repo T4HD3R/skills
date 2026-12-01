@@ -46,6 +46,38 @@ APPLY_PATCH_FILE_RE = re.compile(
 
 # Candidate URI matcher for structural credential redaction via urllib.parse.urlsplit.
 URI_CANDIDATE_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{1,20}://[^\s'\"`<>()\[\]{}]+")
+# Single-pass shell-word tokenizer for scoped `curl` credential redaction (prevents crossing into prose or `docker -u`).
+_SHELL_TOK_RE = re.compile(r"&&|\|\||[|&;\r\n]|(?:[^\s|&;'\"]|'[^'\r\n]*'|\"[^\"\r\n]*\")+")
+_CURL_BOOL_FLAGS = frozenset(
+    {
+        "-s",
+        "-S",
+        "-i",
+        "-I",
+        "-L",
+        "-k",
+        "-v",
+        "-f",
+        "-O",
+        "-N",
+        "-g",
+        "-4",
+        "-6",
+        "-sS",
+        "-sSL",
+        "-fsSL",
+        "-fsS",
+        "--silent",
+        "--show-error",
+        "--fail",
+        "--location",
+        "--insecure",
+        "--include",
+        "--head",
+        "--compressed",
+        "--verbose",
+    }
+)
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 # Layer 1: high-confidence provider tokens, auth headers, private keys, and secret assignments.
@@ -253,6 +285,106 @@ def _redact_uri_passwords(text: str) -> str:
     return URI_CANDIDATE_RE.sub(_replace_uri, text)
 
 
+def _redact_user_colon_pass(raw_val: str) -> str | None:
+    trailing = ""
+    val = raw_val
+    while val and val[-1] in "`.,;)":
+        trailing = val[-1] + trailing
+        val = val[:-1]
+    quote = ""
+    inner = val
+    if len(val) >= 2 and val[0] in ("'", '"') and val[-1] == val[0]:
+        quote = val[0]
+        inner = val[1:-1]
+    if ":" not in inner:
+        return None
+    user, pw = inner.split(":", 1)
+    if not pw or pw.startswith("[REDACTED"):
+        return None
+    return f"{quote}{user}:[REDACTED]{quote}{trailing}"
+
+
+def _redact_curl_credentials(text: str) -> str:
+    """Redact passwords passed to `curl` via `-u`/`--user`/`-U`/`--proxy-user` without touching other CLIs."""
+    if "curl" not in text.lower():
+        return text
+
+    tokens = list(_SHELL_TOK_RE.finditer(text))
+    replacements: list[tuple[int, int, str]] = []
+    in_curl = False
+    expect_opt_arg = False
+    i = 0
+    while i < len(tokens):
+        m = tokens[i]
+        tok = m.group(0)
+        bare = tok.strip("`").lower()
+
+        if tok in {"&&", "||", "|", "&", ";", "\n", "\r"}:
+            in_curl = False
+            expect_opt_arg = False
+            i += 1
+            continue
+
+        if not in_curl:
+            if bare == "curl":
+                in_curl = True
+                expect_opt_arg = False
+            i += 1
+            continue
+
+        # Inside a `curl` invocation.
+        if expect_opt_arg and not tok.startswith("-"):
+            expect_opt_arg = False
+            i += 1
+            continue
+        expect_opt_arg = False
+
+        if tok in {"-u", "--user", "-U", "--proxy-user"}:
+            if i + 1 < len(tokens):
+                nxt = tokens[i + 1]
+                if nxt.group(0) not in {"&&", "||", "|", "&", ";", "\n", "\r"}:
+                    redacted = _redact_user_colon_pass(nxt.group(0))
+                    if redacted is not None:
+                        replacements.append((nxt.start(), nxt.end(), redacted))
+                    i += 2
+                    continue
+            i += 1
+            continue
+
+        for eq_prefix in ("--user=", "--proxy-user="):
+            if tok.lower().startswith(eq_prefix):
+                redacted = _redact_user_colon_pass(tok[len(eq_prefix) :])
+                if redacted is not None:
+                    replacements.append((m.start(), m.end(), tok[: len(eq_prefix)] + redacted))
+                break
+        else:
+            if len(tok) > 2 and tok[:2] in {"-u", "-U"} and ":" in tok[2:]:
+                redacted = _redact_user_colon_pass(tok[2:])
+                if redacted is not None:
+                    replacements.append((m.start(), m.end(), tok[:2] + redacted))
+            elif tok.startswith("-"):
+                if "=" not in tok and tok not in _CURL_BOOL_FLAGS:
+                    expect_opt_arg = True
+            elif tok == "\\" or any(ch in tok for ch in ("://", "/", ".", ":")) or tok.startswith(("$", "'", '"')):
+                # Likely a URL, host:port, file path, shell var, or quoted argument of `curl`.
+                pass
+            else:
+                # Bare prose/command word (e.g., `and docker run ...`) ends the `curl` span.
+                in_curl = False
+        i += 1
+
+    if not replacements:
+        return text
+    parts: list[str] = []
+    cursor = 0
+    for start, end, repl in replacements:
+        parts.append(text[cursor:start])
+        parts.append(repl)
+        cursor = end
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
 def _redact_high_entropy_assignments(text: str) -> str:
     def _replace(match: re.Match[str]) -> str:
         val = match.group(3)
@@ -265,6 +397,7 @@ def _redact_high_entropy_assignments(text: str) -> str:
 
 def _redact_builtin(text: str) -> str:
     out = _redact_uri_passwords(text)
+    out = _redact_curl_credentials(out)
     for pat, repl in SECRET_PATTERNS:
         out = pat.sub(repl, out)
     out = _redact_high_entropy_assignments(out)
