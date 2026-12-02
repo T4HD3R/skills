@@ -14,18 +14,18 @@ compatibility: >-
   Works in any Agent Skills harness; the bundled DOM ruler script runs in Playwright, Chrome DevTools, Puppeteer, or browser console.
 metadata:
   author: T4HD3R
-  version: "1.3.0"
+  version: "1.3.1"
 ---
 
 # Polish My Product
 
 Raise a working UI from "template draft" to production craft: clear hierarchy, ruler-verified alignment, honest plain-language copy, complete interactive states, and real browser verification.
 
-Detailed checklists and CSS recipes live in `<skill-dir>/references/craft-rubric.md` and `<skill-dir>/references/optical-alignment.md`.
+Detailed checklists and CSS recipes live in `$SKILL_DIR/references/craft-rubric.md` and `$SKILL_DIR/references/optical-alignment.md`.
 
 ## Companion Skills (Optional)
 
-This skill works standalone via `<skill-dir>/references/` and `<skill-dir>/scripts/dom-ruler-audit.js`. If specialized UI/accessibility/motion skills are also installed, defer granular token or animation recipes to them instead of duplicating work.
+This skill works standalone via `$SKILL_DIR/references/` and `$SKILL_DIR/scripts/dom-ruler-audit.js`. If specialized UI/accessibility/motion skills are also installed, defer granular token or animation recipes to them instead of duplicating work.
 
 ---
 
@@ -40,7 +40,7 @@ This skill works standalone via `<skill-dir>/references/` and `<skill-dir>/scrip
 - Fix grouping, reading order, visual weight, and information density before touching colors or borders.
 
 ### 2. Geometric & Optical Rigor
-See `<skill-dir>/references/optical-alignment.md` for exact CSS patterns:
+See `$SKILL_DIR/references/optical-alignment.md` for exact CSS patterns:
 - **Shared Alignment Rails**: Snap page headers, toolbars, section headings, cards, and form labels to a minimal set of vertical rails. Eliminate 1–6px accidental edge drift.
 - **Vertical Icon Center Axis**: Wrap vertically stacked leading icons in identical fixed square slots (`w-5 h-5 flex items-center justify-center shrink-0`) so `iconCenterX` aligns within `<= 1px` regardless of SVG aspect ratio. Match icon stroke weight to adjacent text weight (`1.5px@400` to `2px+@600–700`).
 - **Optical Adjustments**:
@@ -50,7 +50,7 @@ See `<skill-dir>/references/optical-alignment.md` for exact CSS patterns:
   - Metrics, tables, prices, timestamps: enforce `font-variant-numeric: tabular-nums`.
 
 ### 3. Clarity, Deference & Calm Motion
-See `<skill-dir>/references/craft-rubric.md` for the full Anti-AI-Slop checklist:
+See `$SKILL_DIR/references/craft-rubric.md` for the full Anti-AI-Slop checklist:
 - **Plain, Honest Product Copy**:
   - Replace leaked schema names, raw enum keys, and raw IANA timezone strings (like `America/New_York`) with natural user-facing labels.
   - Distinguish **empty/missing data**, **stale cached data**, and the **real error cause** — never blur them into vague status banners or mislabel validation/server errors as "network errors".
@@ -66,7 +66,7 @@ Verify every interactive flow across: `default`, `hover` (inside `@media (hover:
 
 ### 5. Live Browser Measurement ("DOM Ruler")
 Never sign off from source code alone when a preview can run:
-1. Evaluate `<skill-dir>/scripts/dom-ruler-audit.js` in Playwright, Chrome DevTools, Puppeteer, or the browser console.
-2. Fix reported horizontal overflows, vertical icon axis drift (`> 1px`), leading-edge near-misses (`1–6px`), non-concentric nested radii, missing placeholders, missing `overscroll-behavior: contain`, and nested interactive elements.
+1. Evaluate `$SKILL_DIR/scripts/dom-ruler-audit.js` in Playwright, Chrome DevTools, Puppeteer, or the browser console.
+2. Fix reported horizontal overflows, vertical icon axis drift (`> 1px`), leading-edge near-misses (`1–6px`), non-concentric nested radii, missing placeholders, missing `overscroll-behavior: contain`, and nested interactive elements. If `pass` is false and `overflowingElements` is empty, read `overflowReason` first: the document can be wider than the viewport even when no element border box crosses the edge. Child boxes dragged along by an overflowing parent are left out of the list.
 3. Visually check real screenshots across **4 viewports** (`1440x900`, `1100x760`, `820x760`, `390x844`) and light/dark modes.
 4. Report only what was actually verified and label unrun checks `Not verified`.

@@ -912,7 +912,9 @@ class RepoValidatorTests(unittest.TestCase):
             shutil.copytree(REPO_ROOT / ".agents", root / ".agents")
             if (REPO_ROOT / "assets").is_dir():
                 shutil.copytree(REPO_ROOT / "assets", root / "assets")
-            for fn in ("plugin.json", "skills.sh.json", "README.md", "README.zh-CN.md", "CONTRIBUTING.md", "AGENTS.md", "LICENSE"):
+            if (REPO_ROOT / "examples").is_dir():
+                shutil.copytree(REPO_ROOT / "examples", root / "examples")
+            for fn in ("plugin.json", "skills.sh.json", "README.md", "README.zh-CN.md", "CONTRIBUTING.md", "AGENTS.md", "LICENSE", "CHANGELOG.md"):
                 shutil.copy2(REPO_ROOT / fn, root / fn)
 
             self.assertEqual(validate_repo_mod.validate_repo(root), [])
@@ -1186,12 +1188,54 @@ class DomRulerTests(unittest.TestCase):
 </body></html>""",
                 encoding="utf-8",
             )
+            cascaded_overflow_html = root / "cascaded-overflow.html"
+            cascaded_overflow_html.write_text(
+                """<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: sans-serif; }
+  .board { width: 640px; background: #fff; padding: 12px; }
+  .card { width: 600px; background: #f4f4f5; margin-bottom: 8px; padding: 8px; }
+  .line { width: 580px; height: 12px; background: #ddd; margin-bottom: 6px; }
+</style></head><body>
+  <div class="board">
+    <div class="card"><div class="line"></div><div class="line"></div></div>
+    <div class="card"><div class="line"></div></div>
+  </div>
+</body></html>""",
+                encoding="utf-8",
+            )
+            document_overflow_html = root / "document-overflow.html"
+            document_overflow_html.write_text(
+                """<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+  html, body { margin: 0; }
+  body { width: 390px; font-family: sans-serif; }
+  body::after { content: ""; display: block; width: 400px; height: 1px; }
+  main { padding: 16px; }
+</style></head><body>
+  <main><h1>Fixed page</h1><p>No element box crosses the viewport.</p></main>
+</body></html>""",
+                encoding="utf-8",
+            )
+            html_min_overflow_html = root / "html-min-overflow.html"
+            html_min_overflow_html.write_text(
+                """<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+  html { min-width: 400px; }
+  body { margin: 0; width: 390px; font-family: sans-serif; }
+  main { padding: 16px; }
+</style></head><body>
+  <main><h1>Fixed page</h1><p>The document element itself is the wide box.</p></main>
+</body></html>""",
+                encoding="utf-8",
+            )
             runner = root / "runner.js"
             runner.write_text(
                 """
 const fs = require('fs');
 const { spawn } = require('child_process');
-const [chromePath, rulerPath, messyUrl, cleanUrl, radiiUrl, nearmissUrl, advisoryUrl, realisticUrl, framedUrl, fullWidthNearMissUrl, minWidthOverflowUrl, portStr, profDir] = process.argv.slice(2);
+const [chromePath, rulerPath, messyUrl, cleanUrl, radiiUrl, nearmissUrl, advisoryUrl, realisticUrl, framedUrl, fullWidthNearMissUrl, minWidthOverflowUrl, cascadedUrl, documentOverflowUrl, htmlMinUrl, portStr, profDir] = process.argv.slice(2);
 const port = Number(portStr);
 const rulerCode = fs.readFileSync(rulerPath, 'utf8');
 const chrome = spawn(chromePath, [
@@ -1257,6 +1301,9 @@ function stopChrome() {
       framedBadBanner: await runOne(framedUrl, 1280, 800, false),
       fullWidthNearMiss: await runOne(fullWidthNearMissUrl, 1280, 800, false),
       minWidthOverflow: await runOne(minWidthOverflowUrl, 390, 844, true),
+      cascadedOverflow: await runOne(cascadedUrl, 390, 844, true),
+      documentOverflow: await runOne(documentOverflowUrl, 390, 844, true),
+      htmlMinOverflow: await runOne(htmlMinUrl, 390, 844, true),
     };
     console.log(JSON.stringify(out));
     c.close();
@@ -1282,12 +1329,15 @@ function stopChrome() {
                     framed_bad_banner_html.as_uri(),
                     full_width_nearmiss_html.as_uri(),
                     min_width_overflow_html.as_uri(),
+                    cascaded_overflow_html.as_uri(),
+                    document_overflow_html.as_uri(),
+                    html_min_overflow_html.as_uri(),
                     str(port),
                     str(root / "prof"),
                 ],
                 capture_output=True,
                 text=True,
-                timeout=45,
+                timeout=60,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             payload = json.loads(proc.stdout)
@@ -1355,6 +1405,33 @@ function stopChrome() {
             self.assertEqual(top_overflow["selector"], 'div[data-testid="billing-matrix"]', mwo)
             self.assertIn("min-width: 640px", top_overflow["causes"], mwo)
             self.assertEqual(top_overflow["minWidth"], 640, mwo)
+            self.assertEqual(len(mwo["overflowingElements"]), 1, mwo)
+            self.assertIn("billing-matrix", mwo["overflowReason"], mwo)
+
+            cascaded = payload["cascadedOverflow"]
+            self.assertFalse(cascaded["pass"], cascaded)
+            self.assertEqual(
+                [item["selector"] for item in cascaded["overflowingElements"]],
+                ["div.board"],
+                cascaded,
+            )
+            self.assertTrue(cascaded["overflowReason"], cascaded)
+
+            doc_only = payload["documentOverflow"]
+            self.assertFalse(doc_only["pass"], doc_only)
+            self.assertEqual(doc_only["overflowingElements"], [], doc_only)
+            self.assertTrue(doc_only["viewport"]["hasHorizontalOverflow"], doc_only)
+            self.assertEqual(doc_only["viewport"]["scrollWidth"], 400, doc_only)
+            self.assertEqual(doc_only["viewport"]["width"], 390, doc_only)
+            self.assertIn("overflowingElements is empty", doc_only["overflowReason"], doc_only)
+            self.assertIn("400", doc_only["overflowReason"], doc_only)
+            self.assertIn("390", doc_only["overflowReason"], doc_only)
+
+            html_min = payload["htmlMinOverflow"]
+            self.assertFalse(html_min["pass"], html_min)
+            self.assertEqual(html_min["overflowingElements"][0]["selector"], "html", html_min)
+            self.assertIn("min-width: 400px", html_min["overflowingElements"][0]["causes"], html_min)
+            self.assertIn("html", html_min["overflowReason"], html_min)
 
 
 class TriggerBoundaryTests(unittest.TestCase):

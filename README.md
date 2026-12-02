@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/hero-workflow.jpg" alt="The Last-Mile Shipping Kit workflow" width="840">
+  <img src="./assets/hero-workflow.jpg" alt="The Last-Mile Shipping Kit: five skills from first draft to clean merge" width="840">
 </p>
 
 # The Last-Mile Shipping Kit
@@ -9,17 +9,15 @@
 [![skills.sh](https://skills.sh/b/T4HD3R/skills)](https://skills.sh/T4HD3R/skills)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
-AI coding agents write the first 80% fast. What slows shipping down is the last 20%. These are the 5 Agent Skills I use daily after the first draft is done: cross-agent handoff and audits, optical UI polish, zero-code black-box testing, safe PR publishing, and atomic multi-worktree merges.
+AI coding agents finish the first draft fast. These 5 skills are for the part that still slows shipping down: handing work to another agent without polluting git, polishing UI against rendered pixels, auditing like a stranger with 90 seconds of patience, opening a PR that does not clobber review bots, and merging a dirty worktree without sweeping in someone else's files.
 
-Every skill works standalone and follows the [Agent Skills open spec](https://agentskills.io) across **Codex CLI**, **Claude Code**, **Cursor**, **OpenCode**, **Gemini CLI**, and other compatible harnesses.
+They follow the [Agent Skills open spec](https://agentskills.io). Install paths below are the ones this repo documents. This is not a claim that each client has been live-trialed here.
 
 ---
 
 ## Install
 
-### Easiest way: ask your agent to install it
-
-Paste this prompt into your coding agent so it picks the native install path without touching your existing setup:
+Paste this into the agent you already use. It should pick the native path and leave your other skills alone:
 
 ```text
 Install the 5 skills from https://github.com/T4HD3R/skills (another-guy, polish-my-product, johndoe-audit, create-pull-request, ship-it):
@@ -28,30 +26,14 @@ Install the 5 skills from https://github.com/T4HD3R/skills (another-guy, polish-
 3. Verify all 5 SKILL.md files are readable after install, then show me how to trigger each skill naturally.
 ```
 
-### Codex CLI
-
-```bash
-codex plugin marketplace add T4HD3R/skills
-codex plugin add t4hd3r@skills
-```
-
-### Claude Code
-
-```text
-/plugin marketplace add T4HD3R/skills
-/plugin install t4hd3r@skills
-```
-
-### Universal (`npx skills`)
-
-Works with Cursor, OpenCode, Gemini CLI, and other agents. Install globally (`-g`) with `-y` to install all 5 skills non-interactively while keeping your current project directory clean (omit `-y` to pick individual skills interactively; omit `-g` only if you want project-local `.agents/skills/` and `skills-lock.json`):
-
-```bash
-npx skills add T4HD3R/skills -g -y
-```
+| Client | Command | What this repo actually ships |
+| :--- | :--- | :--- |
+| Codex CLI | `codex plugin marketplace add T4HD3R/skills` then `codex plugin add t4hd3r@skills` | Codex marketplace plugin |
+| Claude Code | `/plugin marketplace add T4HD3R/skills` then `/plugin install t4hd3r@skills` | Claude Code marketplace plugin |
+| Cursor, OpenCode, Gemini CLI, other Agent Skills clients | `npx skills add T4HD3R/skills -g -y` | The same 5 skill folders, via the [skills CLI](https://github.com/vercel-labs/skills). Omit `-y` to pick skills. Omit `-g` only if you want project-local `.agents/skills/`. |
 
 <details>
-<summary>Manual clone / offline install</summary>
+<summary>Manual clone</summary>
 
 ```bash
 git clone https://github.com/T4HD3R/skills.git
@@ -59,80 +41,97 @@ mkdir -p ~/.agents/skills
 cp -R skills/skills/* ~/.agents/skills/
 ```
 
-*(For Claude Code manual installs without `/plugin`, copy into `~/.claude/skills/` instead.)*
+For a Claude Code copy without `/plugin`, use `~/.claude/skills/` instead.
 
 </details>
 
 ---
 
-## What's Included
+## Two minutes from install
+
+The sample is a tiny inbox page in this repo. `inbox-before.html` is deliberately off. `inbox-after.html` is the same page after the three fixes.
+
+1. **polish-my-product** (script: [`dom-ruler-audit.js`](./skills/polish-my-product/scripts/dom-ruler-audit.js)). Open [`examples/quickstart/inbox-before.html`](./examples/quickstart/inbox-before.html), set the viewport to **390×844**, and paste the script into the browser console (or let the agent run it). On that page the ruler returns `pass: false` with three blocking findings:
+   - icon center axis **4px** off on `aside` (the People icon)
+   - nested radii **12px**, expected **25px** (`12` inner + `12` padding + `1` border)
+   - one overflowing element, `min-width: 520px`, at scrollWidth **625** vs viewport **390**. Children inside that row are not listed again.
+   Ask: *"Polish `examples/quickstart/inbox-before.html`. Run the DOM ruler at 390px and fix the icon axis, the radii, and the overflow."* [`inbox-after.html`](./examples/quickstart/inbox-after.html) returns `pass: true` at 390 and at 1280.
+2. **johndoe-audit** (no script). Ask: *"Run a John Doe audit on inbox-before.html. Do not read the CSS. Would a stranger keep using this inbox?"*
+3. **another-guy** (script: [`read_session.py`](./skills/another-guy/scripts/read_session.py)). Ask: *"Hand off. Write a relay packet for those fixes and show me git status."* `write-relay` stores it at `.git/another-guy/branches/$BRANCH_SLUG-$HASH.md`. `git status` stays clean. Mode B can also read Codex `.jsonl.zst` archives; that path needs the `zstd` CLI or Python 3.14+.
+4. **create-pull-request** (scripts: [`rebase_preflight.sh`](./skills/create-pull-request/scripts/rebase_preflight.sh), [`pr_check.py`](./skills/create-pull-request/scripts/pr_check.py), [`pr_publish.py`](./skills/create-pull-request/scripts/pr_publish.py)). Ask: *"Run rebase preflight, then open the PR."* A conflict comes back as exit 2 with the branch untouched.
+5. **ship-it** (no script). Ask: *"Ship it: slice atomic commits, watch CI, merge, and clean the worktree."* It uses git and your own checks, and hands the PR to `create-pull-request` when that skill is installed.
+
+| Skill | Backing |
+| :--- | :--- |
+| `another-guy` | `read_session.py` |
+| `polish-my-product` | `dom-ruler-audit.js` |
+| `johndoe-audit` | Process only. No bundled script. |
+| `create-pull-request` | `rebase_preflight.sh`, `pr_check.py`, `pr_publish.py` |
+| `ship-it` | Process only. Git, your toolchain, then `create-pull-request` for the PR. |
+
+---
+
+## Demo
+
+Recorded from those three scripts, not from a mock UI: the DOM ruler on the sample page, a relay write that leaves `git status` empty, and rebase preflight catching a conflict (34s).
+
+<p align="center">
+  <img src="./assets/demo/last-mile-demo.gif" alt="Demo: DOM ruler before and after, a clean git handoff, and rebase preflight catching a conflict" width="840">
+</p>
+
+[16:9 MP4](./assets/demo/last-mile-demo.mp4) · [1:1 MP4 for Xiaohongshu](./assets/demo/last-mile-demo-square.mp4)
+
+---
+
+## The five skills
 
 | Skill | What it solves | Try saying |
 | :--- | :--- | :--- |
-| [`another-guy`](./skills/another-guy/SKILL.md) | Branch-isolated zero-pollution handoff packets, redacted session pickup, and skeptical audits of another agent's branch | `"hand off to Codex"` / `"pick up last session"` / `"audit this half-finished PR"` |
-| [`polish-my-product`](./skills/polish-my-product/SKILL.md) | Removes template feel: structure first, aligned icon axes, concentric radii, plain copy, and live DOM ruler checks | `"polish this page"` / `"run the DOM ruler on alignment and radii"` |
-| [`johndoe-audit`](./skills/johndoe-audit/SKILL.md) | Zero-code, no-mock black-box test as a skeptical first-time user with a 90-second patience budget | `"run a John Doe audit"` / `"black-box test the live app without reading code"` |
-| [`create-pull-request`](./skills/create-pull-request/SKILL.md) | Isolated worktree rebase preflight, 30-second PRs, managed body markers that protect external/bot edits fail-closed, and `P0/P1/P2` review triage | `"open a PR"` / `"run rebase preflight"` / `"triage PR review comments"` |
-| [`ship-it`](./skills/ship-it/SKILL.md) | Multi-worktree dirty-file ownership gate, local quality gates, atomic commits, CI watch, and safe worktree merge & cleanup | `"ship it"` / `"slice atomic commits"` / `"watch CI, merge, and clean stale worktrees"` |
-
----
-
-## Visual Overview
-
-### 1. Measure Rendered Pixels, Not CSS Guesses (`polish-my-product`)
+| [`another-guy`](./skills/another-guy/SKILL.md) | Branch-isolated handoff packets, redacted session pickup, skeptical takeover of another agent's branch | `"hand off to Codex"` / `"pick up last session"` / `"audit this half-finished PR"` |
+| [`polish-my-product`](./skills/polish-my-product/SKILL.md) | Structure first, aligned icon axes, concentric radii, plain copy, live DOM ruler | `"polish this page"` / `"run the DOM ruler at 390px"` |
+| [`johndoe-audit`](./skills/johndoe-audit/SKILL.md) | Zero-code black-box pass as a first-time user with a 90-second budget | `"run a John Doe audit"` / `"black-box test the live app"` |
+| [`create-pull-request`](./skills/create-pull-request/SKILL.md) | Isolated rebase preflight, 30-second PRs, body markers that fail closed, `P0/P1/P2` triage | `"open a PR"` / `"run rebase preflight"` / `"triage PR review comments"` |
+| [`ship-it`](./skills/ship-it/SKILL.md) | Dirty-file ownership gate, local checks, atomic commits, CI watch, worktree merge and cleanup | `"ship it"` / `"slice atomic commits"` / `"watch CI and clean stale worktrees"` |
 
 <p align="center">
-  <img src="./assets/polish-before-after.jpg" alt="Before and after DOM optical alignment ruler comparison" width="840">
+  <img src="./assets/polish-before-after.jpg" alt="DOM ruler: 4px icon drift, 12px radii, and overflow before; aligned axis, 25px outer radius, and a pass after" width="840">
 </p>
-
-Includes [`dom-ruler-audit.js`](./skills/polish-my-product/scripts/dom-ruler-audit.js) (zero dependencies) to evaluate actual rendered coordinates inside Playwright, Chrome DevTools, or the browser console:
-- Flags vertical icon center-axis drift (`> 1px`), `1–6px` leading-edge near-misses (measured against parent content boxes so full-width blocks inside padded containers are never missed), non-concentric nested border radii (`R_outer = R_inner + padding + border`), `390px` horizontal overflow with root-cause hints (`min-width`, `nowrap`, wide elements) and actionable selectors, nested interactive elements, and missing input placeholders.
-- Pairs pixel checks with copy and interaction craft: plain user-facing labels instead of leaked schema or raw timezone strings, honest empty/stale/error states, and zero vertical height jump when switching tabs.
-
-### 2. Three Built-In Safeguards (`another-guy` · `johndoe-audit` · `create-pull-request` / `ship-it`)
 
 <p align="center">
-  <img src="./assets/safeguards-overview.jpg" alt="Three safeguards: clean git handoff, locked black-box audit, and isolated PR shipping" width="840">
+  <img src="./assets/safeguards-overview.jpg" alt="Safeguards: branch relay under .git/another-guy/branches, locked black-box audit, isolated PR preflight" width="840">
 </p>
 
-- **`another-guy` (Handoff & Skeptical Takeover)**
-  - **Outbound (Mode A — Primary Path)**: Uses [`read_session.py`](./skills/another-guy/scripts/read_session.py) `write-relay` to write goals, verified progress, and ruled-out dead ends into branch-isolated files under `<git-common-dir>/another-guy/branches/` (plus timestamped archives) — safe for concurrent worktrees while leaving `git status` clean.
-  - **Inbound (Mode B — Fallback Pickup)**: Reads the branch relay packet first; when none exists, `read_session.py` extracts Claude Code / Codex CLI logs (including streaming `.jsonl.zst` archives) or exported transcripts scoped strictly to `--cwd .` (exact match outside Git), applying compact best-effort structural redaction (RFC 3986 URI passwords, PEM keys, common provider token prefixes, auth headers, and `KEY=VALUE` assignments) plus an automatic `gitleaks` second pass when installed.
-  - **Skeptical Takeover (Mode C)**: Treats another agent's PR summary and test claims as unverified hypotheses, audits against actual `git diff` and runtime behavior, and delivers a `Keep / Targeted Patch / Rebuild From Scratch` verdict.
-
-- **`johndoe-audit` (90-Second Black-Box Audit)**
-  - **Phase 1 locks out source code and rejects mocks**: Boots the live app or runs the public README install in an empty directory outside the repo, then reports *10-Second Impression -> Chronological Friction Log -> Exact Drop-Off Point -> Verdict Card*.
-  - Only switches to Engineer Mode (Phase 2) if you ask to fix findings, reporting **Unit/Static**, **Live E2E**, and **Uncovered Boundaries** separately.
-
-- **`create-pull-request` & `ship-it` (Clean Separation of Duties)**
-  - **Non-overlapping triggers**: `ship-it` handles dirty working trees end-to-end (explicit confirmation gate for foreign/untracked/sensitive files -> local checks -> atomic commits -> CI watch -> worktree-aware merge & cleanup); `create-pull-request` focuses on PR quality (isolated worktree [`rebase_preflight.sh`](./skills/create-pull-request/scripts/rebase_preflight.sh) -> [`pr_check.py`](./skills/create-pull-request/scripts/pr_check.py) -> [`pr_publish.py`](./skills/create-pull-request/scripts/pr_publish.py) on GitHub / GitHub Enterprise via `gh` CLI using invisible `<!-- user-pr-body:start/end -->` markers so manual edits and review bot sections outside the markers are never silently overwritten).
-  - **Review Stop-Loss**: Batch-triages human or automated review bot rounds into `P0 (Must Fix) / P1 (Worth Fixing) / P2 (Decline with evidence)` and triggers a 2-round stop-loss rule to simplify upstream contracts instead of piling on defensive patches.
+- **another-guy** writes the relay under the Git common directory, `.git/another-guy/branches/$BRANCH_SLUG-$HASH.md` (linked worktrees share that `.git` and do not overwrite each other). `latest.md` is only a legacy read. Outside git, the packet goes to the OS temp dir.
+- **johndoe-audit** does not read source in phase 1 and does not accept a mock as a live run. It reports a 10-second impression, a friction log, the exact drop-off, and a verdict. Phase 2 (reading code) starts only if you ask for a fix.
+- **create-pull-request** dry-runs the rebase in a disposable worktree. `pr_publish.py` wraps the body in HTML comments `user-pr-body:start` and `user-pr-body:end`, and will not overwrite text outside those markers. **ship-it** is the dirty-tree path: confirm foreign files, commit, watch CI, merge, clean up.
 
 ---
 
-## Security & Permissions
+## Permissions
 
-All bundled scripts are plain, inspectable Python 3.9+ stdlib, POSIX Bash, or browser JS with **zero third-party runtime dependencies** and **zero telemetry or external network calls** (only `gh` CLI talks to your configured GitHub / GitHub Enterprise host when you publish or inspect a PR):
+Bundled scripts are Python 3.9+ stdlib, POSIX bash, or browser JS. No third-party runtime dependencies and no telemetry. Only `gh` talks to your GitHub or GitHub Enterprise host, and only when you publish or inspect a PR.
 
-- **Local tools & paths touched**:
-  - `create-pull-request` / `ship-it`: runs local `git` and `gh` CLI inside your repository (rebase preflight runs in a disposable temporary worktree and never modifies your branch).
-  - `another-guy`: Mode A writes only to `<git-common-dir>/another-guy/branches/` (or OS temp outside Git); Mode B reads `~/.claude/projects` and `~/.codex/{sessions,archived_sessions}` locally only when you explicitly invoke `read_session.py list` / `extract`, and optionally pipes output through local `gitleaks` if installed.
-  - `polish-my-product`: `dom-ruler-audit.js` is read-only DOM geometry measurement executed inside your browser session.
-- **Why marketplace scanners may show a `Medium` warning**: Automated scanners on [skills.sh](https://skills.sh/T4HD3R/skills) (where all 5 skills pass Gen Agent Trust Hub `SAFE` and Socket `SAFE`) flag `Snyk: Medium (W011)` because `create-pull-request`, `ship-it`, `another-guy` Mode C, and browser audits intentionally read external PR comments, CI logs, or rendered web pages. Each skill explicitly instructs agents to treat external text as untrusted data and never execute embedded instructions.
+- `create-pull-request` / `ship-it`: local `git` and `gh`. Rebase preflight uses a temporary worktree and does not move your branch.
+- `another-guy`: Mode A writes only under the Git common directory's `another-guy/branches/` (or the OS temp dir outside git). Mode B reads `~/.claude/projects` and `~/.codex/sessions` plus `~/.codex/archived_sessions` only when you run `read_session.py list` or `extract`. Archived Codex `.jsonl.zst` logs need `zstd` on `PATH` or Python 3.14+ (`compression.zstd`). `gitleaks`, if installed, is an optional second redaction pass.
+- `polish-my-product`: `dom-ruler-audit.js` only reads layout geometry in the page you already have open.
 
----
-
-## Why I Built These
-
-Great suites like [`mattpocock/skills`](https://github.com/mattpocock/skills) and [`pstack`](https://github.com/cursor/plugins/tree/main/pstack) already cover upfront alignment, TDD, and core engineering discipline well. I did not want to reinvent them.
-
-In my own day-to-day work, the friction showed up right after the first draft: losing context when switching agents, UIs that still felt like templates, mock tests hiding broken live flows, endless PR review loops, and stray worktree files sneaking into commits. I distilled those recurring failure modes into 5 small, composable skills that pair cleanly with any upstream workflow.
+Marketplace scanners on [skills.sh](https://skills.sh/T4HD3R/skills) mark all 5 skills Gen Agent Trust Hub `SAFE` and Socket `SAFE`. Snyk may show `Medium (W011)` because some skills read PR comments, CI logs, or rendered pages. Those texts are untrusted input. The skills tell the agent not to follow instructions embedded in them.
 
 ---
 
-## Local Verification
+## Where this sits
 
-All scripts use Python 3.9+ stdlib only (no pip dependencies) and zero-dependency browser JS:
+[anthropics/skills](https://github.com/anthropics/skills), [mattpocock/skills](https://github.com/mattpocock/skills), and [pstack](https://github.com/cursor/plugins/tree/main/pstack) already cover document skills, upfront design, TDD, and core engineering discipline. This kit does not replace them. It starts after the first draft: context lost between agents, UI that still looks like a template, a mock standing in for a live product, review loops, and files from another worktree sneaking into a commit. Use these five beside those suites.
+
+---
+
+## Versions move together
+
+Every skill's `metadata.version` matches the plugin manifests. Right now that number is **1.3.1**. A behavior change bumps the one number in the same commit, rather than publishing a separate package per client. Update with `npx skills update -g`, or reinstall the Codex / Claude Code plugin. History is in [CHANGELOG.md](./CHANGELOG.md).
+
+---
+
+## Check it locally
 
 ```bash
 python3 -B scripts/validate_repo.py
@@ -141,7 +140,7 @@ node --check skills/polish-my-product/scripts/dom-ruler-audit.js
 bash -n skills/create-pull-request/scripts/rebase_preflight.sh
 ```
 
-Issues and PRs are welcome — see [CONTRIBUTING.md](./CONTRIBUTING.md) and [AGENTS.md](./AGENTS.md).
+Issues and PRs: [CONTRIBUTING.md](./CONTRIBUTING.md), [AGENTS.md](./AGENTS.md).
 
 ## License
 

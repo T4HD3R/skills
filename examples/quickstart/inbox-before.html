@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sample Inbox — before</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; }
+    body {
+      font-family: Inter, "Segoe UI", sans-serif;
+      display: flex;
+      min-height: 100vh;
+      background: #f4f3ef;
+      color: #1c1917;
+    }
+    aside {
+      width: 76px;
+      background: #fff;
+      border-right: 1px solid #e7e5e4;
+      padding: 18px 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 20px;
+    }
+    aside a { display: flex; color: #1c1917; }
+    aside svg { width: 22px; height: 22px; display: block; }
+    /* Deliberate 4px icon-axis drift on the third rail icon. */
+    aside a.drift svg { transform: translateX(4px); }
+    main { flex: 1; padding: 22px 16px 32px; min-width: 0; }
+    h1 { font-size: 22px; line-height: 1.2; margin: 0 0 4px; }
+    .sub { margin: 0 0 16px; color: #78716c; font-size: 13px; }
+    .card {
+      background: #fff;
+      border: 1px solid #e7e5e4;
+      border-radius: 12px;
+      padding: 12px;
+    }
+    .preview {
+      background: #eef2ff;
+      border-radius: 12px;
+      padding: 12px;
+      color: #312e81;
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    /* Wider than a 390px phone, so the document scrolls sideways. */
+    .meta {
+      min-width: 520px;
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      margin-top: 12px;
+      font-size: 13px;
+      color: #57534e;
+    }
+  </style>
+</head>
+<body>
+  <aside>
+    <a href="#inbox" aria-label="Inbox">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13h4l2 3h4l2-3h4"/><path d="M5 13V7h14v6"/></svg>
+    </a>
+    <a href="#today" aria-label="Today">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 8v5l3 2"/></svg>
+    </a>
+    <a class="drift" href="#people" aria-label="People">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="10" r="3"/><circle cx="16" cy="10" r="2.2"/><path d="M4.5 18c.6-2.4 2.6-3.5 4.5-3.5s3.9 1.1 4.5 3.5"/><path d="M14 14.6c1.4-.4 2.8-.2 4 .8"/></svg>
+    </a>
+    <a href="#notes" aria-label="Notes">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4h8l4 4v12H7z"/><path d="M15 4v4h4"/><path d="M9 13h6M9 17h4"/></svg>
+    </a>
+  </aside>
+  <main>
+    <h1>Inbox</h1>
+    <p class="sub">Sample page for the 2-minute quickstart.</p>
+    <div class="card">
+      <div class="preview">Design review moved to Thursday. The icon rail still looks off on a phone.</div>
+      <div class="meta"><span>Alex · 2h ago</span><span>Needs a reply</span></div>
+    </div>
+  </main>
+</body>
+</html>

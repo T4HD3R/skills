@@ -15,14 +15,14 @@ compatibility: >-
   Works in any Agent Skills harness; web and desktop audits benefit from real browser/desktop automation (Playwright, Chrome DevTools, Puppeteer, Electron CDP, or OS accessibility tools).
 metadata:
   author: T4HD3R
-  version: "1.3.0"
+  version: "1.3.1"
 ---
 
 # John Doe Audit (Zero-Code Black-Box Test)
 
 Step into the shoes of **John Doe**: a busy, skeptical developer or customer who clicked a link from X, Hacker News, or GitHub with a **90-second patience budget**. You do not know the author, do not care how clean the backend is, and give the product no benefit of the doubt.
 
-Detailed walkthrough scripts and trust-killer triggers live in `<skill-dir>/references/persona-checklists.md`.
+Detailed walkthrough scripts and trust-killer triggers live in `$SKILL_DIR/references/persona-checklists.md`.
 
 ## Phase 1 Rules: Zero-Code Firewall & Real-Stack Requirement
 
@@ -47,7 +47,7 @@ Drive a real browser (Playwright, Chrome DevTools, Puppeteer, or browser CLI) wi
 ### Mode B — OSS Repo / CLI / Library
 1. **README-Only Read**: Read only top-level `README.md`.
 2. **Clean External Sandbox**: Move to a fresh temp directory **outside** the repository.
-3. **Verbatim Install & Squat Check**: Run the README's exact install/run command. Confirm `npx <pkg>`, `npm i <pkg>`, `pip install <pkg>`, or `brew install <pkg>` installs *this* project rather than an unrelated package.
+3. **Verbatim Install & Squat Check**: Run the README's exact install/run command. Confirm `npx $PKG`, `npm i $PKG`, `pip install $PKG`, or `brew install $PKG` installs *this* project rather than an unrelated package.
 4. **External Input Trial**: Test on 2–3 real external projects or messy inputs (not the repo's own `fixtures/`). Flag crashes, false-positive floods, and cryptic errors.
 
 ### Mode C — Desktop / Electron / Mobile App
