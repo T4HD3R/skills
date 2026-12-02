@@ -7,7 +7,9 @@ description: >-
   stubs during Phase 1 so findings reflect live full-stack user reality and
   exact drop-off triggers. Use when asked for "路人审计", "路人甲",
   "陌生人视角体验", "黑盒验收", "全链路实测", "passerby audit",
-  "John Doe test", or cold first-time testing.
+  "John Doe test", or cold first-time testing. Do not use for pixel-level UI
+  alignment, CSS/component styling polish, or copy refactoring with source code
+  access (use polish-my-product instead).
 license: MIT
 compatibility: >-
   Works in any Agent Skills harness; web and desktop audits benefit from real browser/desktop automation (Playwright, Chrome DevTools, Puppeteer, Electron CDP, or OS accessibility tools).

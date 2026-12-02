@@ -32,10 +32,18 @@
     return el.getAttribute("class") || "";
   }
 
-  function selectorOf(el) {
+  function escapeAttrVal(v) {
+    return String(v).replace(/["\\]/g, "\\$&").slice(0, 32);
+  }
+
+  function baseSelectorOf(el) {
     if (!el || !el.tagName) return "<unknown>";
     const tag = el.tagName.toLowerCase();
-    const id = el.id ? `#${el.id}` : "";
+    if (el.id) return `${tag}#${el.id}`;
+    for (const attr of ["data-testid", "data-slot", "name", "aria-label"]) {
+      const val = (el.getAttribute(attr) || "").trim();
+      if (val) return `${tag}[${attr}="${escapeAttrVal(val)}"]`;
+    }
     const cls = classListOf(el)
       .trim()
       .split(/\s+/)
@@ -43,7 +51,38 @@
       .slice(0, 2)
       .map((c) => `.${c}`)
       .join("");
-    return `${tag}${id}${cls}`;
+    return `${tag}${cls}`;
+  }
+
+  function hasUniqueHandle(el) {
+    if (!el || !el.tagName) return false;
+    if (el.id) return true;
+    return ["data-testid", "data-slot", "name", "aria-label"].some((a) => Boolean((el.getAttribute(a) || "").trim()));
+  }
+
+  function nthOfTypeSuffix(el) {
+    const parent = el.parentElement;
+    if (!parent) return "";
+    const sameTag = Array.from(parent.children).filter((c) => c.tagName === el.tagName);
+    if (sameTag.length <= 1) return "";
+    return `:nth-of-type(${sameTag.indexOf(el) + 1})`;
+  }
+
+  function selectorOf(el) {
+    if (!el || !el.tagName) return "<unknown>";
+    const self = baseSelectorOf(el);
+    if (hasUniqueHandle(el)) return self;
+    const parent = el.parentElement;
+    if (!parent || parent === document.body || parent === document.documentElement) {
+      return `${self}${nthOfTypeSuffix(el)}`;
+    }
+    return `${baseSelectorOf(parent)} > ${self}${nthOfTypeSuffix(el)}`;
+  }
+
+  function textSnippetOf(el) {
+    const raw = (el.textContent || "").replace(/\s+/g, " ").trim();
+    if (!raw) return "";
+    return raw.length > 40 ? `${raw.slice(0, 37)}...` : raw;
   }
 
   function isVisible(el) {
@@ -69,21 +108,97 @@
     return false;
   }
 
-  // 1. Horizontal overflow check (works in both desktop narrow resize and mobile device emulation)
+  // 1. Horizontal overflow check with root-cause attribution (min-width, nowrap, fixed/intrinsic width)
+  const INTRINSIC_WIDE_TAGS = new Set(["table", "pre", "img", "svg", "canvas", "iframe", "video"]);
+
+  function inspectOverflowCauses(el, rect) {
+    const s = window.getComputedStyle(el);
+    const causes = [];
+    const minW = parseFloat(s.minWidth) || 0;
+    const parent = el.parentElement;
+    let parentContentW = vw;
+    if (parent) {
+      const pr = parent.getBoundingClientRect();
+      const ps = window.getComputedStyle(parent);
+      parentContentW = Math.max(
+        0,
+        pr.width -
+          (parseFloat(ps.borderLeftWidth) || 0) -
+          (parseFloat(ps.borderRightWidth) || 0) -
+          (parseFloat(ps.paddingLeft) || 0) -
+          (parseFloat(ps.paddingRight) || 0)
+      );
+    }
+    if (minW > Math.min(vw, parentContentW || vw) + 1) {
+      causes.push(`min-width: ${Math.round(minW)}px`);
+    }
+    if (s.whiteSpace === "nowrap" && (el.scrollWidth > vw + 1 || rect.width > vw + 1)) {
+      causes.push("white-space: nowrap");
+    }
+    if (INTRINSIC_WIDE_TAGS.has(el.tagName.toLowerCase()) && rect.width > vw + 1) {
+      causes.push(`wide <${el.tagName.toLowerCase()}> (${Math.round(rect.width)}px)`);
+    }
+    if (el.scrollWidth > el.clientWidth + 2 && rect.right > vw + 1.5) {
+      causes.push(`scrollWidth ${Math.round(el.scrollWidth)}px > clientWidth ${Math.round(el.clientWidth)}px`);
+    }
+    const inlineW = (el.style && el.style.width) || "";
+    if (inlineW && !inlineW.includes("%") && rect.width > vw + 1) {
+      causes.push(`inline width: ${inlineW}`);
+    }
+    if (causes.length === 0 && rect.width > vw + 1) {
+      const hasOverflowingChild = Array.from(el.children).some((c) => {
+        if (!isVisible(c)) return false;
+        const cr = c.getBoundingClientRect();
+        return cr.right > vw + 1.5 || cr.left < -1.5;
+      });
+      if (!hasOverflowingChild) {
+        causes.push(`width: ${Math.round(rect.width)}px`);
+      }
+    }
+    return { causes, minW: minW > 0 ? Math.round(minW * 10) / 10 : null };
+  }
+
   const overflowingElements = [];
   if (hasHorizontalOverflow) {
+    const rawOverflow = [];
     for (const el of document.querySelectorAll("body *")) {
       if (!isVisible(el) || isClippedHorizontally(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.right > vw + 1.5 || r.left < -1.5) {
-        overflowingElements.push({
-          selector: selectorOf(el),
-          left: Math.round(r.left * 10) / 10,
-          right: Math.round(r.right * 10) / 10,
-          width: Math.round(r.width * 10) / 10,
-        });
-        if (overflowingElements.length >= 15) break;
+        const { causes, minW } = inspectOverflowCauses(el, r);
+        rawOverflow.push({ el, rect: r, causes, minW });
       }
+    }
+    const rawSet = new Set(rawOverflow.map((item) => item.el));
+    const rootCauseSet = new Set(rawOverflow.filter((item) => item.causes.length > 0).map((item) => item.el));
+    const filtered = rawOverflow.filter((item) => {
+      if (item.causes.length > 0) {
+        return true;
+      }
+      // Drop passive wrapper shells when a descendant also overflows, and drop passive children
+      // whose ancestor already explains the overflow (e.g. rows inside a `min-width: 640px` table).
+      const hasOverflowDescendant = rawOverflow.some((other) => other.el !== item.el && item.el.contains(other.el));
+      if (hasOverflowDescendant) return false;
+      let anc = item.el.parentElement;
+      while (anc && anc !== document.body) {
+        if (rootCauseSet.has(anc)) return false;
+        anc = anc.parentElement;
+      }
+      return rawSet.has(item.el);
+    });
+    filtered.sort((a, b) => (b.causes.length > 0 ? 1 : 0) - (a.causes.length > 0 ? 1 : 0) || b.rect.right - a.rect.right);
+    for (const item of filtered.slice(0, 15)) {
+      const entry = {
+        selector: selectorOf(item.el),
+        left: Math.round(item.rect.left * 10) / 10,
+        right: Math.round(item.rect.right * 10) / 10,
+        width: Math.round(item.rect.width * 10) / 10,
+        causes: item.causes.length > 0 ? item.causes : ["exceeds viewport"],
+      };
+      if (item.minW !== null) entry.minWidth = item.minW;
+      const snippet = textSnippetOf(item.el);
+      if (snippet) entry.text = snippet;
+      overflowingElements.push(entry);
     }
   }
 
@@ -211,8 +326,13 @@
     const parent = el.parentElement;
     if (!parent) return false;
     const pr = parent.getBoundingClientRect();
-    const leftGap = rect.left - pr.left;
-    const rightGap = pr.right - rect.right;
+    const ps = window.getComputedStyle(parent);
+    // Measure inset against the parent's content box (excluding padding + border)
+    // so full-width blocks inside padded containers are not misclassified as centered.
+    const contentLeft = pr.left + (parseFloat(ps.borderLeftWidth) || 0) + (parseFloat(ps.paddingLeft) || 0);
+    const contentRight = pr.right - (parseFloat(ps.borderRightWidth) || 0) - (parseFloat(ps.paddingRight) || 0);
+    const leftGap = rect.left - contentLeft;
+    const rightGap = contentRight - rect.right;
     return leftGap > 16 && rightGap > 16 && Math.abs(leftGap - rightGap) <= 2.5;
   }
 
