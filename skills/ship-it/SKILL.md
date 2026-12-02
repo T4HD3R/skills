@@ -15,7 +15,7 @@ compatibility: >-
   Requires git and your project's local toolchain; GitHub PR/CI automation uses gh CLI.
 metadata:
   author: T4HD3R
-  version: "1.2.0"
+  version: "1.2.1"
 ---
 
 # Ship It
