@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Harness-agnostic relay path resolver and cross-agent session digest extractor.
+"""Harness-agnostic branch-scoped relay writer/resolver and cross-agent session digest extractor.
 
-Supports portable `.git/another-guy/` relay packets for any harness, plus direct
-session transcript extraction for Claude Code, OpenAI Codex CLI (`.jsonl` and
-`.jsonl.zst` archives), and generic exported transcript files.
+Supports portable `.git/another-guy/branches/` relay packets isolated per Git branch
+(safe for concurrent worktrees), plus direct session transcript extraction for Claude Code,
+OpenAI Codex CLI (`.jsonl` and `.jsonl.zst` archives), and generic exported transcript files.
 
-Uses a two-layer best-effort secret redaction pipeline:
-  1. Built-in zero-dependency engine: structural RFC 3986 URI credential parser
-     (`urllib.parse.urlsplit`), Gitleaks-aligned provider token prefixes,
-     auth headers/cookies, quoted & unquoted secret assignments, and
-     Shannon-entropy guards on sensitive keys.
-  2. Optional `gitleaks` CLI second pass when `gitleaks` is installed on PATH.
+Uses a lightweight two-layer best-effort secret redaction pipeline:
+  1. Built-in high-signal structural engine: RFC 3986 URI credential parser
+     (`urllib.parse.urlsplit`), PEM private keys, common cloud/AI/Git token prefixes,
+     auth headers/cookies, and explicit secret key=value assignments.
+  2. Optional `gitleaks` CLI second pass when `gitleaks` is installed on PATH for
+     stricter vendor-specific redaction.
 
 Stdlib-only Python 3.9+, safe on Windows, macOS, and Linux.
 """
@@ -21,7 +21,6 @@ import argparse
 import hashlib
 import io
 import json
-import math
 import os
 import re
 import shutil
@@ -46,70 +45,22 @@ APPLY_PATCH_FILE_RE = re.compile(
 
 # Candidate URI matcher for structural credential redaction via urllib.parse.urlsplit.
 URI_CANDIDATE_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{1,20}://[^\s'\"`<>()\[\]{}]+")
-# Single-pass shell-word tokenizer for scoped `curl` credential redaction (prevents crossing into prose or `docker -u`).
-_SHELL_TOK_RE = re.compile(r"&&|\|\||[|&;\r\n]|(?:[^\s|&;'\"]|'[^'\r\n]*'|\"[^\"\r\n]*\")+")
-_CURL_BOOL_FLAGS = frozenset(
-    {
-        "-s",
-        "-S",
-        "-i",
-        "-I",
-        "-L",
-        "-k",
-        "-v",
-        "-f",
-        "-O",
-        "-N",
-        "-g",
-        "-4",
-        "-6",
-        "-sS",
-        "-sSL",
-        "-fsSL",
-        "-fsS",
-        "--silent",
-        "--show-error",
-        "--fail",
-        "--location",
-        "--insecure",
-        "--include",
-        "--head",
-        "--compressed",
-        "--verbose",
-    }
-)
-UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
-# Layer 1: high-confidence provider tokens, auth headers, private keys, and secret assignments.
+# Layer 1: compact, high-signal structural patterns (private keys, common provider tokens,
+# auth headers/cookies, and explicit secret key=value assignments). Deeper vendor coverage
+# is delegated to optional `gitleaks` in Layer 2.
 SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
         "[REDACTED_PRIVATE_KEY]",
     ),
-    # Cloud & SaaS provider tokens (aligned with Gitleaks high-confidence prefixes)
+    # Common high-confidence provider token prefixes
     (re.compile(r"\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
-    (re.compile(r"\bLTAI[A-Za-z0-9]{16,24}\b"), "[REDACTED_CLOUD_KEY]"),
-    (re.compile(r"\b(?:xox[baprs]|xapp)-[0-9A-Za-z-]{10,}\b"), "[REDACTED_SLACK_TOKEN]"),
-    (re.compile(r"\b(?:sk|rk|pk)_(?:live|test)_[0-9A-Za-z]{16,}\b"), "[REDACTED_STRIPE_KEY]"),
-    (re.compile(r"\bwhsec_[0-9A-Za-z]{16,}\b"), "[REDACTED_WEBHOOK_SECRET]"),
-    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "[REDACTED_GOOGLE_KEY]"),
     (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{22,})\b"), "[REDACTED_GH_TOKEN]"),
-    (re.compile(r"\b(?:glpat|gloas|gldt)-[A-Za-z0-9_-]{20,}\b"), "[REDACTED_TOKEN]"),
-    (re.compile(r"\bhf_[A-Za-z0-9]{20,}\b"), "[REDACTED_HF_TOKEN]"),
-    (re.compile(r"\b(?:npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,})\b"), "[REDACTED_TOKEN]"),
-    (re.compile(r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{20,}\b"), "[REDACTED_TOKEN]"),
-    (re.compile(r"\bdapi[0-9a-f]{32}(?:-\d)?\b"), "[REDACTED_TOKEN]"),
-    (re.compile(r"\bdo[por]_v1_[0-9a-f]{64}\b"), "[REDACTED_TOKEN]"),
-    (re.compile(r"\bsbp_[0-9a-f]{40}\b"), "[REDACTED_TOKEN]"),
-    (re.compile(r"\blin_api_[A-Za-z0-9]{30,}\b"), "[REDACTED_TOKEN]"),
-    (re.compile(r"\bpscale_(?:tkn|pw|oauth)_[A-Za-z0-9_=-]{20,}\b"), "[REDACTED_TOKEN]"),
-    (re.compile(r"\bPMAK-[0-9a-f]{24}-[0-9a-f]{34}\b"), "[REDACTED_TOKEN]"),
-    (re.compile(r"\bshpat_[0-9a-fA-F]{32}\b"), "[REDACTED_TOKEN]"),
-    (re.compile(r"\bflyv1_[A-Za-z0-9+/=_-]{20,}\b"), "[REDACTED_TOKEN]"),
-    (re.compile(r"\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b"), "[REDACTED_PRIVATE_KEY]"),
-    (re.compile(r"\bSK[0-9a-f]{32}\b"), "[REDACTED_KEY]"),
     (re.compile(r"\b(?:sk|rk|pk)-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{16,}\b"), "[REDACTED_KEY]"),
-    (re.compile(r"\b\d{8,11}:AA[A-Za-z0-9_-]{28,}\b"), "[REDACTED_BOT_TOKEN]"),
+    (re.compile(r"\b(?:sk|rk|pk)_(?:live|test)_[0-9A-Za-z]{16,}\b"), "[REDACTED_STRIPE_KEY]"),
+    (re.compile(r"\b(?:xox[baprs]|xapp)-[0-9A-Za-z-]{10,}\b"), "[REDACTED_SLACK_TOKEN]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "[REDACTED_GOOGLE_KEY]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED_JWT]"),
     # Auth headers & cookies
     (
@@ -149,15 +100,6 @@ SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         r"\1\2[REDACTED]",
     ),
 ]
-
-# Broader sensitive-context assignments protected by Shannon entropy check to catch unknown vendors.
-SENSITIVE_ENTROPY_RE = re.compile(
-    r"(?i)\b([A-Z0-9_-]*(?:KEY|SECRET|TOKEN|AUTH|CRED|SIGNING|WEBHOOK|DSN|PASSWD)[A-Z0-9_-]*)"
-    r"([\"']?\s*[:=]\s*[\"']?)"
-    r"(?!\[REDACTED\b)"
-    r"([A-Za-z0-9._~+/=-]{20,})"
-    r"([\"']?)"
-)
 
 CODEX_BOILERPLATE_PREFIXES = (
     "# AGENTS.md instructions",
@@ -225,33 +167,6 @@ def _configure_stdio() -> None:
             reconfigure(encoding="utf-8", errors="replace")
 
 
-def _shannon_entropy(value: str) -> float:
-    if not value:
-        return 0.0
-    counts: dict[str, int] = {}
-    for ch in value:
-        counts[ch] = counts.get(ch, 0) + 1
-    length = len(value)
-    return -sum((c / length) * math.log2(c / length) for c in counts.values())
-
-
-def _is_high_entropy_secret(value: str) -> bool:
-    if len(value) < 20 or UUID_RE.fullmatch(value):
-        return False
-    # Skip obvious filesystem paths or URLs without credentials.
-    if value.startswith(("/", "./", "../", "~/", "http://", "https://")) and "@" not in value:
-        return False
-    classes = sum(
-        [
-            any(c.islower() for c in value),
-            any(c.isupper() for c in value),
-            any(c.isdigit() for c in value),
-            any(not c.isalnum() for c in value),
-        ]
-    )
-    return classes >= 2 and _shannon_entropy(value) >= 3.8
-
-
 def _redact_uri_passwords(text: str) -> str:
     """Structurally redact passwords from any RFC 3986 URI (including password-only URIs like redis://:pass@host)."""
 
@@ -285,129 +200,10 @@ def _redact_uri_passwords(text: str) -> str:
     return URI_CANDIDATE_RE.sub(_replace_uri, text)
 
 
-def _redact_user_colon_pass(raw_val: str) -> str | None:
-    trailing = ""
-    val = raw_val
-    while val and val[-1] in "`.,;)":
-        trailing = val[-1] + trailing
-        val = val[:-1]
-    quote = ""
-    inner = val
-    if len(val) >= 2 and val[0] in ("'", '"') and val[-1] == val[0]:
-        quote = val[0]
-        inner = val[1:-1]
-    if ":" not in inner:
-        return None
-    user, pw = inner.split(":", 1)
-    if not pw or pw.startswith("[REDACTED"):
-        return None
-    return f"{quote}{user}:[REDACTED]{quote}{trailing}"
-
-
-def _is_curl_cmd(tok: str) -> bool:
-    cleaned = tok.strip("`\"'").lower()
-    if not cleaned or "://" in cleaned:
-        return False
-    exe = cleaned.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
-    return exe in {"curl", "curl.exe"}
-
-
-def _redact_curl_credentials(text: str) -> str:
-    """Redact passwords passed to `curl` via `-u`/`--user`/`-U`/`--proxy-user` without touching other CLIs."""
-    if "curl" not in text.lower():
-        return text
-
-    tokens = list(_SHELL_TOK_RE.finditer(text))
-    replacements: list[tuple[int, int, str]] = []
-    in_curl = False
-    expect_opt_arg = False
-    i = 0
-    while i < len(tokens):
-        m = tokens[i]
-        tok = m.group(0)
-
-        if tok in {"&&", "||", "|", "&", ";", "\n", "\r"}:
-            in_curl = False
-            expect_opt_arg = False
-            i += 1
-            continue
-
-        if not in_curl:
-            if _is_curl_cmd(tok):
-                in_curl = True
-                expect_opt_arg = False
-            i += 1
-            continue
-
-        # Inside a `curl` invocation.
-        if expect_opt_arg and not tok.startswith("-"):
-            expect_opt_arg = False
-            i += 1
-            continue
-        expect_opt_arg = False
-
-        if tok in {"-u", "--user", "-U", "--proxy-user"}:
-            if i + 1 < len(tokens):
-                nxt = tokens[i + 1]
-                if nxt.group(0) not in {"&&", "||", "|", "&", ";", "\n", "\r"}:
-                    redacted = _redact_user_colon_pass(nxt.group(0))
-                    if redacted is not None:
-                        replacements.append((nxt.start(), nxt.end(), redacted))
-                    i += 2
-                    continue
-            i += 1
-            continue
-
-        for eq_prefix in ("--user=", "--proxy-user="):
-            if tok.lower().startswith(eq_prefix):
-                redacted = _redact_user_colon_pass(tok[len(eq_prefix) :])
-                if redacted is not None:
-                    replacements.append((m.start(), m.end(), tok[: len(eq_prefix)] + redacted))
-                break
-        else:
-            if len(tok) > 2 and tok[:2] in {"-u", "-U"} and ":" in tok[2:]:
-                redacted = _redact_user_colon_pass(tok[2:])
-                if redacted is not None:
-                    replacements.append((m.start(), m.end(), tok[:2] + redacted))
-            elif tok.startswith("-"):
-                if "=" not in tok and tok not in _CURL_BOOL_FLAGS:
-                    expect_opt_arg = True
-            elif tok == "\\" or any(ch in tok for ch in ("://", "/", ".", ":")) or tok.startswith(("$", "'", '"')):
-                # Likely a URL, host:port, file path, shell var, or quoted argument of `curl`.
-                pass
-            else:
-                # Bare prose/command word (e.g., `and docker run ...`) ends the `curl` span.
-                in_curl = False
-        i += 1
-
-    if not replacements:
-        return text
-    parts: list[str] = []
-    cursor = 0
-    for start, end, repl in replacements:
-        parts.append(text[cursor:start])
-        parts.append(repl)
-        cursor = end
-    parts.append(text[cursor:])
-    return "".join(parts)
-
-
-def _redact_high_entropy_assignments(text: str) -> str:
-    def _replace(match: re.Match[str]) -> str:
-        val = match.group(3)
-        if _is_high_entropy_secret(val):
-            return f"{match.group(1)}{match.group(2)}[REDACTED_HIGH_ENTROPY]{match.group(4)}"
-        return match.group(0)
-
-    return SENSITIVE_ENTROPY_RE.sub(_replace, text)
-
-
 def _redact_builtin(text: str) -> str:
     out = _redact_uri_passwords(text)
-    out = _redact_curl_credentials(out)
     for pat, repl in SECRET_PATTERNS:
         out = pat.sub(repl, out)
-    out = _redact_high_entropy_assignments(out)
     return out
 
 
@@ -554,11 +350,17 @@ def _resolve_git_scope_root(path_str: str) -> str:
 
 
 def _single_path_matches(cand_norm: str, target_norm: str, scope_root_norm: str) -> bool:
-    if cand_norm == target_norm or cand_norm.startswith(target_norm + "/"):
+    if cand_norm == target_norm:
+        return True
+    # Outside a Git repo, require an exact workspace match so running in a parent folder
+    # never pulls in sessions belonging to child projects.
+    if not scope_root_norm:
+        return False
+    if cand_norm.startswith(target_norm + "/"):
         return True
     # Only match an ancestor session when it stays inside the same Git repo root
     # (prevents sessions started in `$HOME` or a parent projects folder from leaking into child repos).
-    if scope_root_norm and target_norm.startswith(cand_norm + "/"):
+    if target_norm.startswith(cand_norm + "/"):
         return cand_norm == scope_root_norm or cand_norm.startswith(scope_root_norm + "/")
     return False
 
@@ -575,6 +377,56 @@ def paths_match(candidate: str, target_norm: str, scope_root_norm: str = "") -> 
     resolved = resolve_cwd_input(candidate)
     cand_resolved = normalize_path_str(resolved)
     return _single_path_matches(cand_resolved, target_norm, scope_root_norm)
+
+
+def _safe_slug(raw: str, fallback: str = "relay", max_len: int = 48) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", raw.strip().replace("/", "__")).strip("-.")
+    cleaned = cleaned[:max_len].rstrip("-.")
+    return cleaned or fallback
+
+
+def _resolve_git_branch(repo: Path) -> str:
+    """Return current branch name, detached-<short-sha>, or symbolic unborn branch name."""
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--abbrev-ref", "HEAD"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode == 0:
+        name = proc.stdout.strip()
+        if name and name != "HEAD":
+            return name
+        if name == "HEAD":
+            sha_proc = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "--short", "HEAD"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            short_sha = sha_proc.stdout.strip() if sha_proc.returncode == 0 else ""
+            return f"detached-{short_sha}" if short_sha else "detached"
+
+    # Unborn HEAD (fresh `git init` before first commit)
+    sym = subprocess.run(
+        ["git", "-C", str(repo), "symbolic-ref", "--short", "HEAD"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if sym.returncode == 0 and sym.stdout.strip():
+        return sym.stdout.strip()
+    return "unborn"
+
+
+def _branch_relay_stem(branch: str) -> str:
+    raw = branch.strip() or "default"
+    slug = _safe_slug(raw, fallback="branch")
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+    return f"{slug}-{digest}"
 
 
 def resolve_relay_path(repo_dir: str) -> dict[str, Any]:
@@ -597,26 +449,92 @@ def resolve_relay_path(repo_dir: str) -> dict[str, Any]:
             errors="replace",
         )
         repo_root = top_proc.stdout.strip() if top_proc.returncode == 0 else str(repo)
+        branch = _resolve_git_branch(repo)
         relay_dir = common_dir / "another-guy"
-        latest = relay_dir / "latest.md"
+        branches_dir = relay_dir / "branches"
+        archive_dir = relay_dir / "archive"
+        branch_file = branches_dir / f"{_branch_relay_stem(branch)}.md"
+        legacy_latest = relay_dir / "latest.md"
+
+        other_relays: list[str] = []
+        if branches_dir.is_dir():
+            siblings: list[tuple[float, Path]] = []
+            for p in branches_dir.glob("*.md"):
+                if p.resolve() == branch_file.resolve():
+                    continue
+                try:
+                    siblings.append((p.stat().st_mtime, p))
+                except OSError:
+                    pass
+            siblings.sort(key=lambda item: item[0], reverse=True)
+            other_relays = [str(p) for _, p in siblings[:10]]
+
         return {
             "is_git": True,
             "repo_root": repo_root,
+            "branch": branch,
             "dir": str(relay_dir),
-            "latest": str(latest),
-            "exists": latest.exists(),
+            "branch_file": str(branch_file),
+            "latest": str(branch_file),
+            "archive_dir": str(archive_dir),
+            "exists": branch_file.exists(),
+            "legacy_latest": str(legacy_latest) if legacy_latest.exists() else None,
+            "other_relays": other_relays,
         }
 
     digest = hashlib.sha256(normalize_path_str(str(repo)).encode("utf-8")).hexdigest()[:10]
-    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", repo.name or "workspace").strip("-") or "workspace"
+    slug = _safe_slug(repo.name or "workspace", fallback="workspace")
     relay_dir = Path(tempfile.gettempdir()) / "another-guy" / f"{slug}-{digest}"
     latest = relay_dir / "latest.md"
+    archive_dir = relay_dir / "archive"
     return {
         "is_git": False,
         "repo_root": None,
+        "branch": None,
         "dir": str(relay_dir),
+        "branch_file": str(latest),
         "latest": str(latest),
+        "archive_dir": str(archive_dir),
         "exists": latest.exists(),
+        "legacy_latest": None,
+        "other_relays": [],
+    }
+
+
+def write_relay_packet(repo_dir: str, content: str, slug: str = "") -> dict[str, Any]:
+    """Write a branch-isolated relay packet and a timestamped archive copy."""
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not normalized:
+        raise ValueError("Relay packet content is empty.")
+    payload = normalized + "\n"
+
+    info = resolve_relay_path(repo_dir)
+    target = Path(info["branch_file"])
+    archive_dir = Path(info["archive_dir"])
+    target.parent.mkdir(parents=True, exist_ok=True)
+    archive_dir.mkdir(parents=True, exist_ok=True)
+
+    with target.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(payload)
+
+    ts = datetime.now(tz=timezone.utc).strftime("%Y%m%d-%H%M%SZ")
+    base_slug = _safe_slug(slug or (info["branch"] or "workspace"), fallback="relay", max_len=36)
+    archive_path = archive_dir / f"{ts}-{base_slug}.md"
+    counter = 1
+    while archive_path.exists():
+        archive_path = archive_dir / f"{ts}-{base_slug}-{counter}.md"
+        counter += 1
+    with archive_path.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(payload)
+
+    return {
+        "is_git": info["is_git"],
+        "repo_root": info["repo_root"],
+        "branch": info["branch"],
+        "path": str(target),
+        "archive": str(archive_path),
+        "lines": len(normalized.splitlines()),
+        "bytes": len(payload.encode("utf-8")),
     }
 
 
@@ -997,8 +915,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Another-Guy cross-harness relay & session reader.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_rel = sub.add_parser("relay-path", help="Resolve zero-pollution relay path for a workspace.")
+    p_rel = sub.add_parser("relay-path", help="Resolve branch-scoped zero-pollution relay path for a workspace.")
     p_rel.add_argument("--repo", default=".")
+
+    p_wr = sub.add_parser("write-relay", help="Write a branch-scoped relay packet and timestamped archive.")
+    p_wr.add_argument("--repo", default=".")
+    p_wr.add_argument("--input-file", default="", help="Markdown file to write (reads stdin when omitted).")
+    p_wr.add_argument("--slug", default="", help="Optional archive filename slug override.")
 
     p_list = sub.add_parser("list", help="List recent sessions across harnesses.")
     p_list.add_argument("--harness", choices=["auto", "claude", "codex"], default="auto")
@@ -1020,6 +943,14 @@ def main() -> int:
     try:
         if args.cmd == "relay-path":
             print(json.dumps(resolve_relay_path(args.repo), ensure_ascii=False, indent=2))
+            return 0
+
+        if args.cmd == "write-relay":
+            if args.input_file:
+                raw_content = Path(args.input_file).read_text(encoding="utf-8")
+            else:
+                raw_content = sys.stdin.read()
+            print(json.dumps(write_relay_packet(args.repo, raw_content, slug=args.slug), ensure_ascii=False, indent=2))
             return 0
 
         if args.cmd == "list":
