@@ -12,7 +12,7 @@ compatibility: >-
   Works in any Agent Skills harness; the bundled DOM ruler script runs in Playwright, Chrome DevTools, Puppeteer, or browser console.
 metadata:
   author: T4HD3R
-  version: "1.2.0"
+  version: "1.2.1"
 ---
 
 # Polish My Product

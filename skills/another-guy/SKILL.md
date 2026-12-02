@@ -15,7 +15,7 @@ compatibility: >-
   Mode A works in any Agent Skills harness; Mode B transcript extraction requires Python 3.9+, git, and zstd (or Python 3.14+) for archived Codex .jsonl.zst logs (optional gitleaks CLI adds a second redaction pass).
 metadata:
   author: T4HD3R
-  version: "1.2.0"
+  version: "1.2.1"
 ---
 
 # Another Guy
