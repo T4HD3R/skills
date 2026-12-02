@@ -81,7 +81,7 @@ if [ "$branch" = "HEAD" ]; then
 fi
 
 case "$branch" in
-  main|master|release/*)
+  main|master|develop|dev|release/*)
     echo "ERROR: '$branch' is a shared branch; refusing to run rebase preflight on it"
     exit 1
     ;;

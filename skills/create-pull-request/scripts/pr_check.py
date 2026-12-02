@@ -28,7 +28,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-TYPES = r"feat|fix|refactor|perf|test|docs|build|ci|chore|revert"
+TYPES = r"feat|fix|refactor|perf|style|test|docs|build|ci|chore|revert"
 # Allow Unicode scopes (e.g. feat(价格): ...) as well as ASCII/path scopes.
 CONVENTIONAL_TITLE_RE = re.compile(rf"^({TYPES})(?:\(([^\r\n()]+)\))?!?: [^\r\n]+$")
 EMPTY_SCOPE_RE = re.compile(rf"^({TYPES})\(\s*\)!?:")
@@ -123,7 +123,7 @@ def main() -> int:
             if not match or (match.group(2) is not None and not match.group(2).strip()):
                 errors.append(
                     "PR title must follow Conventional Commits: type(scope): summary; "
-                    "type must be one of feat/fix/refactor/perf/test/docs/build/ci/chore/revert."
+                    "type must be one of feat/fix/refactor/perf/style/test/docs/build/ci/chore/revert."
                 )
         elif args.convention == "auto" and args.repo_dir and _repo_uses_conventional_commits(args.repo_dir):
             match = CONVENTIONAL_TITLE_RE.fullmatch(title)

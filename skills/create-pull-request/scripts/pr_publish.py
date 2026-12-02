@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Create or update a GitHub (or GitHub Enterprise) Pull Request via `gh` CLI while preserving recognized bot-generated sections fail-closed.
+"""Create or update a GitHub (or GitHub Enterprise) Pull Request via `gh` CLI while protecting external/bot content fail-closed.
 
-Preserves explicit `<!-- user-pr-body:start -->` / `<!-- user-pr-body:end -->` markers and
-recognized automated review bot blocks (Qodo PR-Agent, CodeRabbit, etc.); run `--dry-run`
-first when updating PRs edited by other review bots.
+Wraps PR bodies created by this script in invisible `<!-- user-pr-body:start -->` /
+`<!-- user-pr-body:end -->` markers. Updates only replace the content inside those markers so
+manual edits or automated review bot sections (CodeRabbit, Copilot, Qodo PR-Agent, etc.)
+outside the markers stay intact. When an existing PR has non-empty content without markers,
+updates abort fail-closed unless `--force-replace` is passed explicitly.
 
 Usage:
   python3 -B pr_publish.py --base main --head feat/foo --title-file path/to/t.txt --body-file path/to/b.md
   python3 -B pr_publish.py --base main --head feat/foo --title-file path/to/t.txt --body-file path/to/b.md --dry-run
+  python3 -B pr_publish.py --base main --head feat/foo --title-file path/to/t.txt --body-file path/to/b.md --force-replace
   python3 -B pr_publish.py --base main --head feat/foo --check
 
 Environment:
@@ -30,21 +33,6 @@ from typing import Any
 
 USER_MARKER_START = "<!-- user-pr-body:start -->"
 USER_MARKER_END = "<!-- user-pr-body:end -->"
-PR_AGENT_MARKER = "<!-- pr-agent-generated -->"
-USER_DESC_RE = re.compile(r"(?m)^###\s+\*\*User description\*\*\s*$")
-# Matches common automated review bot footer blocks (Qodo PR-Agent, CodeRabbit, etc.).
-BOT_TAIL_RE = re.compile(
-    r"(?:\r?\n)+(?:(?:___+|---+)(?:\r?\n)+)?"
-    r"(?:"
-    r"###\s+\*\*PR Type\*\*|"
-    r"###\s+\*\*Description\*\*|"
-    r"###\s+\*\*Changes walkthrough\*\*|"
-    r"###\s+Diagram Walkthrough|"
-    r"<details>\s*<summary>\s*<h3>\s*File Walkthrough</h3>\s*</summary>|"
-    r"<!--\s*(?:This is an auto-generated comment: summarize by coderabbit\.ai|walkthrough_start|summary by)\b"
-    r")",
-    re.IGNORECASE,
-)
 
 
 def _configure_stdio() -> None:
@@ -64,14 +52,54 @@ def _extract_hostname(raw: str) -> str:
     return cleaned.lower().split(":")[0].strip("/")
 
 
-def merge_pr_body(existing_body: str, new_user_body: str) -> str:
-    """Merge new user PR body into existing_body without overwriting bot-generated sections.
+def _extract_unwrapped_body(raw_body: str) -> str:
+    """Return inner body text, unwrapping valid managed markers if already present."""
+    cleaned = raw_body.strip()
+    has_start = USER_MARKER_START in cleaned
+    has_end = USER_MARKER_END in cleaned
+    if not has_start and not has_end:
+        return cleaned
+    start_pos = cleaned.find(USER_MARKER_START)
+    if start_pos == -1:
+        raise ValueError("Malformed new PR body markers: found end marker without start marker.")
+    start_idx = start_pos + len(USER_MARKER_START)
+    end_idx = cleaned.find(USER_MARKER_END, start_idx)
+    if end_idx == -1:
+        raise ValueError("Malformed new PR body markers: missing or misordered end marker.")
+    return cleaned[start_idx:end_idx].strip()
 
-    Raises ValueError if bot markers are present but safe replacement boundaries cannot be
-    located (fail-closed so automated summaries and walkthroughs are never clobbered).
+
+def wrap_user_body(user_body: str) -> str:
+    """Wrap user PR body in invisible managed markers without nesting."""
+    inner = _extract_unwrapped_body(user_body)
+    return f"{USER_MARKER_START}\n{inner}\n{USER_MARKER_END}"
+
+
+def _has_external_content(body: str) -> bool:
+    """Return True when non-whitespace content exists outside the managed user-pr-body markers."""
+    start_pos = body.find(USER_MARKER_START)
+    if start_pos == -1:
+        return False
+    end_pos = body.find(USER_MARKER_END, start_pos + len(USER_MARKER_START))
+    if end_pos == -1:
+        return False
+    before = body[:start_pos].strip()
+    after = body[end_pos + len(USER_MARKER_END) :].strip()
+    return bool(before or after)
+
+
+def merge_pr_body(existing_body: str, new_user_body: str, *, force_replace: bool = False) -> str:
+    """Merge new user PR body into existing_body without silently overwriting external content.
+
+    - If `existing_body` has valid managed markers, replaces only the text between them.
+    - If markers are malformed/incomplete, raises ValueError (fail-closed).
+    - If `existing_body` has no markers and is empty or matches `new_user_body`, upgrades it
+      to the wrapped managed format.
+    - If `existing_body` has unmanaged non-empty content that differs from `new_user_body`,
+      raises ValueError unless `force_replace=True`.
     """
     existing = existing_body or ""
-    cleaned_new = new_user_body.strip()
+    cleaned_new = _extract_unwrapped_body(new_user_body)
 
     if USER_MARKER_START in existing or USER_MARKER_END in existing:
         start_pos = existing.find(USER_MARKER_START)
@@ -83,29 +111,23 @@ def merge_pr_body(existing_body: str, new_user_body: str) -> str:
             raise ValueError("Malformed PR body markers: missing or misordered end marker; aborted overwrite.")
         return existing[:start_idx] + "\n" + cleaned_new + "\n" + existing[end_idx:]
 
-    has_pr_agent_marker = PR_AGENT_MARKER in existing
-    user_desc_match = USER_DESC_RE.search(existing)
-    tail_match = BOT_TAIL_RE.search(existing)
+    existing_norm = existing.replace("\r\n", "\n").strip()
+    new_norm = cleaned_new.replace("\r\n", "\n").strip()
+    if not existing_norm or existing_norm == new_norm:
+        return wrap_user_body(cleaned_new)
 
-    if has_pr_agent_marker:
-        if not user_desc_match or not tail_match or tail_match.start() < user_desc_match.end():
-            raise ValueError(
-                "Detected automated review bot marker, but failed to locate safe boundaries between "
-                "user description and bot blocks; aborted overwrite to protect generated sections."
-            )
-        prefix = existing[: user_desc_match.end()]
-        suffix = existing[tail_match.start() :]
-        return f"{prefix}\n{cleaned_new}\n{suffix}"
+    if force_replace:
+        return wrap_user_body(cleaned_new)
 
-    if tail_match:
-        suffix = existing[tail_match.start() :]
-        return f"{cleaned_new}\n{suffix}"
-
-    return cleaned_new
-
-
-def _has_bot_sections(body: str) -> bool:
-    return PR_AGENT_MARKER in body or bool(BOT_TAIL_RE.search(body))
+    preview = existing_norm[:300].replace("\n", " ")
+    if len(existing_norm) > 300:
+        preview += "..."
+    raise ValueError(
+        "Existing PR body has no managed user-pr-body markers and differs from the new body; "
+        "refusing to silently overwrite potential manual edits or automated bot sections. "
+        "Review the live PR body first, then either preserve external blocks manually or re-run "
+        f"with --force-replace. Live body preview: {preview}"
+    )
 
 
 def _resolve_ssh_hostname(alias: str) -> str:
@@ -245,6 +267,7 @@ def publish_github(
     draft: bool,
     dry_run: bool,
     check_only: bool,
+    force_replace: bool = False,
 ) -> dict[str, Any]:
     host = info.get("host", "")
     repo_ref = f"{info['owner']}/{info['repo']}"
@@ -274,7 +297,8 @@ def publish_github(
         }
 
     if existing:
-        merged_body = merge_pr_body(existing.get("body") or "", body)
+        merged_body = merge_pr_body(existing.get("body") or "", body, force_replace=force_replace)
+        preserved_external = _has_external_content(merged_body)
         if dry_run:
             return {
                 "platform": "github",
@@ -282,7 +306,7 @@ def publish_github(
                 "number": existing["number"],
                 "url": existing["url"],
                 "title": title,
-                "preserved_bot_sections": _has_bot_sections(merged_body),
+                "preserved_external_content": preserved_external,
                 "body_preview": merged_body[:800],
             }
         tmp_body = _write_temp_utf8(merged_body)
@@ -302,9 +326,10 @@ def publish_github(
             "number": existing["number"],
             "url": existing["url"],
             "title": title,
-            "preserved_bot_sections": _has_bot_sections(merged_body),
+            "preserved_external_content": preserved_external,
         }
 
+    wrapped_body = wrap_user_body(body)
     if dry_run:
         return {
             "platform": "github",
@@ -313,10 +338,10 @@ def publish_github(
             "head": head,
             "title": title,
             "draft": draft,
-            "body_preview": body[:800],
+            "body_preview": wrapped_body[:800],
         }
 
-    tmp_body = _write_temp_utf8(body.strip())
+    tmp_body = _write_temp_utf8(wrapped_body)
     try:
         cmd = ["pr", "create", "-R", repo_ref, "--base", base, "--head", head, "--title", title, "--body-file", str(tmp_body)]
         if draft:
@@ -347,6 +372,11 @@ def main() -> int:
     parser.add_argument("--draft", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--check", action="store_true")
+    parser.add_argument(
+        "--force-replace",
+        action="store_true",
+        help="Explicitly replace an existing unmanaged PR body that lacks user-pr-body markers.",
+    )
     args = parser.parse_args()
 
     try:
@@ -363,7 +393,16 @@ def main() -> int:
                 raise ValueError("PR title and body must both be non-empty.")
 
         result = publish_github(
-            args.repo_dir, info, args.base, args.head, title, body, args.draft, args.dry_run, args.check
+            args.repo_dir,
+            info,
+            args.base,
+            args.head,
+            title,
+            body,
+            args.draft,
+            args.dry_run,
+            args.check,
+            force_replace=args.force_replace,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0

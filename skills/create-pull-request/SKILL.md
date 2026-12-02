@@ -2,13 +2,16 @@
 name: create-pull-request
 description: >-
   Preflight rebase, write concise reviewer-ready PR descriptions, publish or
-  update pull requests on GitHub (including GitHub Enterprise) via gh CLI while
-  preserving automated review bot sections fail-closed, and triage review
-  comments with tiered P0/P1/P2 stop-loss rules. Use when a branch is ready to
-  open or update a PR, rebase onto base, inspect conflicts, or handle PR review
-  rounds ("创建PR", "更新PR", "提PR", "开个PR", "拉取主分支rebase", "处理PR评审",
-  "open PR", "update PR", "rebase preflight", "triage PR review"). Do not use
-  for staging dirty working trees or merging after CI (use ship-it instead).
+  update your own pull requests on GitHub (including GitHub Enterprise) via gh
+  CLI while protecting external or bot-appended PR content fail-closed via
+  managed body markers, and triage incoming review comments with P0/P1/P2
+  stop-loss rules. Use when a committed branch is ready to open or update a PR,
+  rebase onto base, inspect conflicts, or address PR review feedback ("创建PR",
+  "更新PR", "提PR", "开个PR", "拉取主分支rebase", "处理PR评审", "open PR",
+  "update PR", "rebase preflight", "triage PR review"). Do not use for staging
+  dirty working trees or merging after CI (use ship-it), auditing or rebuilding
+  another agent's half-finished PR (use another-guy), or doing a general code
+  review of someone else's PR.
 license: MIT
 compatibility: >-
   Requires git, Python 3.9+, bash (for rebase preflight), and gh CLI (GitHub / GitHub Enterprise).
@@ -19,13 +22,13 @@ metadata:
 
 # Create Pull Request
 
-Turn a committed branch into a clear PR a reviewer can grasp in 30 seconds, safely check rebase conflicts in isolation, preserve automated bot blocks when updating, and resolve review rounds without bloat.
+Turn a committed branch into a clear PR a reviewer can grasp in 30 seconds, safely check rebase conflicts in isolation, protect external or bot-appended PR body content when updating, and resolve review rounds without bloat.
 
 Detailed PR examples and conflict/triage templates live in `<skill-dir>/references/pr-template.md`.
 
 ## Rules
 
-1. **Preserve bot sections fail-closed**: Update existing PRs through `<skill-dir>/scripts/pr_publish.py`. It fetches the live body, preserves explicit `<!-- user-pr-body:start/end -->` markers and recognized review bot blocks (Qodo PR-Agent, CodeRabbit, etc.), and aborts instead of overwriting if recognized bot boundaries cannot be located safely (run `--dry-run` first when a PR is managed by another bot).
+1. **Protect external/bot PR body content fail-closed**: Create and update PRs through `<skill-dir>/scripts/pr_publish.py`. New PRs are automatically wrapped in invisible `<!-- user-pr-body:start -->` / `<!-- user-pr-body:end -->` markers. Updates only replace text inside those markers so manual edits or automated bot blocks (CodeRabbit, Copilot, Qodo PR-Agent, Vercel, etc.) outside the markers remain untouched. If an existing PR has non-empty content without managed markers, `pr_publish.py` aborts fail-closed — inspect the live body first and only pass `--force-replace` after confirming no external/bot content will be lost.
 2. **Never auto-resolve conflicts**: Never run `git rebase --continue`, `--skip`, or `git checkout --ours/--theirs`. Report conflicts with commit dates, authors, and subjects (no bare SHAs) and wait for user choice.
 3. **Confirm before history rewrites**: Ask before rewriting pushed history; push only with `--force-with-lease`, never `--force`.
 4. **Honest verification**: Separate live runtime/E2E proof from unit/static checks. Use `--draft` if required checks are missing.
@@ -37,7 +40,7 @@ Detailed PR examples and conflict/triage templates live in `<skill-dir>/referenc
 
 ### 1. Pre-Checks (Repo Root)
 - Confirm not in detached HEAD or an active rebase, and verify `git status --porcelain` is clean (if changes still need atomic slicing or full end-to-end landing, use `ship-it`).
-- Resolve `<base-ref>` (`origin/HEAD` -> `origin/main` -> `origin/master`). Never rebase shared branches (`main`, `master`, `release/*`).
+- Resolve `<base-ref>` (`origin/HEAD` -> `origin/main` -> `origin/master`). Never rebase shared branches (`main`, `master`, `develop`, `dev`, `release/*`).
 - Match the repo's primary language (`git log -n 10 --oneline`, `CONTRIBUTING.md`) and any `.github/PULL_REQUEST_TEMPLATE.md`.
 - Check scope (`git diff --stat <base-ref>...HEAD`), intent comments on non-obvious logic, and lockfile parity whenever dependency manifests changed (e.g., `pnpm install --frozen-lockfile`, `npm ci`, `uv lock --check`).
 
@@ -74,7 +77,7 @@ python3 -B <skill-dir>/scripts/pr_check.py --title-file <title-file> --body-file
    python3 -B <skill-dir>/scripts/pr_publish.py --base <base-branch> --head <branch> --check
    ```
 3. Confirm title, TL;DR, and create/update target with the user unless direct publication was already authorized.
-4. Publish (optionally `--dry-run` first to verify `preserved_bot_sections`, or `--draft` if incomplete):
+4. Publish (optionally `--dry-run` first to verify `preserved_external_content`, `--draft` if incomplete, or `--force-replace` only after inspecting an unmanaged legacy PR body):
    ```bash
    python3 -B <skill-dir>/scripts/pr_publish.py --base <base-branch> --head <branch> --title-file <title-file> --body-file <body-file>
    ```
@@ -93,5 +96,5 @@ Works for both human reviews and any automated review bot (CodeRabbit, GitHub Co
 
 - `<skill-dir>/scripts/rebase_preflight.sh` — Isolated worktree rebase conflict check.
 - `<skill-dir>/scripts/pr_check.py` — Mechanical validation for PR title, branch safety, length, placeholders, and optional Conventional Commit checking.
-- `<skill-dir>/scripts/pr_publish.py` — GitHub / GitHub Enterprise (`gh` CLI) publisher with fail-closed bot section preservation.
+- `<skill-dir>/scripts/pr_publish.py` — GitHub / GitHub Enterprise (`gh` CLI) publisher with managed markers and fail-closed overwrite protection.
 - `<skill-dir>/references/pr-template.md` — Concise PR, conflict-report, and triage examples.
