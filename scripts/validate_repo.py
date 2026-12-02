@@ -19,6 +19,7 @@ MD_REL_LINK_RE = re.compile(r"!?\[[^\]]*\]\(\./([^)#\s]+)")
 HTML_REL_SRC_RE = re.compile(r"""(?:src|srcset)=["'](?:\./)?(assets/[^"'\s?#]+)["']""")
 
 SCAN_EXTS = {".md", ".py", ".js", ".sh", ".json", ".yml", ".yaml", ".txt"}
+LF_EXTS = {".sh", ".py", ".js", ".md", ".json", ".yml", ".yaml"}
 ALLOWED_HOME_PLACEHOLDERS = {"you", "yourname", "your-name", "your_name", "user", "username", "example", "runner", "ci"}
 HOME_PATH_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(?<![A-Za-z0-9_])/(?:Users|home)/([A-Za-z0-9._-]+)/"), "hardcoded OS user home path"),
@@ -191,6 +192,7 @@ def validate_repo(repo_root: Path) -> list[str]:
         return ["No skill subdirectories found under 'skills/'."]
 
     discovered_names: set[str] = set()
+    declared_versions: dict[str, str] = {}
 
     for sdir in skill_dirs:
         name = sdir.name
@@ -221,9 +223,14 @@ def validate_repo(repo_root: Path) -> list[str]:
         if not str(fm.get("license", "")).strip():
             errors.append(f"skills/{name}/SKILL.md: missing frontmatter 'license'.")
 
+        if not str(fm.get("compatibility", "")).strip():
+            errors.append(f"skills/{name}/SKILL.md: missing frontmatter 'compatibility'.")
+
         meta = fm.get("metadata")
         if not isinstance(meta, dict) or not meta.get("author") or not meta.get("version"):
             errors.append(f"skills/{name}/SKILL.md: metadata.author and metadata.version are required.")
+        else:
+            declared_versions[f"skills/{name}/SKILL.md"] = str(meta["version"]).strip()
 
         # Validate relative references inside SKILL.md
         for ref in SKILL_DIR_REF_RE.findall(text):
@@ -256,12 +263,16 @@ def validate_repo(repo_root: Path) -> list[str]:
         for pyc in skills_dir.rglob("*.py[co]"):
             errors.append(f"{pyc.relative_to(repo_root)}: compiled bytecode must not exist in skills/.")
 
-    # Validate *.sh pure LF line endings
-    for sh_file in repo_root.rglob("*.sh"):
-        if ".git" in sh_file.parts:
+    # Validate pure LF line endings across all contracted text extensions
+    for path in sorted(repo_root.rglob("*")):
+        if not path.is_file():
             continue
-        if b"\r\n" in sh_file.read_bytes():
-            errors.append(f"{sh_file.relative_to(repo_root)}: contains CRLF; expected LF.")
+        if ".git" in path.parts or "__pycache__" in path.parts:
+            continue
+        if path.suffix.lower() not in LF_EXTS:
+            continue
+        if b"\r\n" in path.read_bytes():
+            errors.append(f"{path.relative_to(repo_root).as_posix()}: contains CRLF; expected LF.")
 
     # Validate skills.sh.json
     skills_sh = repo_root / "skills.sh.json"
@@ -330,7 +341,8 @@ def validate_repo(repo_root: Path) -> list[str]:
         except Exception as exc:
             errors.append(f"{rel}: invalid JSON ({exc}).")
 
-    # Cross-manifest identity parity
+    # Cross-manifest identity and version parity
+    root_plug = loaded_manifests.get("plugin.json", {})
     claude_plug = loaded_manifests.get(".claude-plugin/plugin.json", {})
     codex_plug = loaded_manifests.get(".codex-plugin/plugin.json", {})
     claude_mkt = loaded_manifests.get(".claude-plugin/marketplace.json", {})
@@ -338,6 +350,16 @@ def validate_repo(repo_root: Path) -> list[str]:
     if claude_plug.get("name") and codex_plug.get("name") and claude_plug["name"] != codex_plug["name"]:
         errors.append(
             f"Plugin name mismatch: .claude-plugin/plugin.json ({claude_plug['name']}) "
+            f"!= .codex-plugin/plugin.json ({codex_plug['name']})."
+        )
+    if root_plug.get("name") and claude_plug.get("name") and root_plug["name"] != claude_plug["name"]:
+        errors.append(
+            f"Plugin name mismatch: plugin.json ({root_plug['name']}) "
+            f"!= .claude-plugin/plugin.json ({claude_plug['name']})."
+        )
+    if root_plug.get("name") and codex_plug.get("name") and root_plug["name"] != codex_plug["name"]:
+        errors.append(
+            f"Plugin name mismatch: plugin.json ({root_plug['name']}) "
             f"!= .codex-plugin/plugin.json ({codex_plug['name']})."
         )
     if claude_mkt.get("name") and codex_mkt.get("name") and claude_mkt["name"] != codex_mkt["name"]:
@@ -359,6 +381,26 @@ def validate_repo(repo_root: Path) -> list[str]:
                 f".claude-plugin/marketplace.json plugin name '{claude_mkt_plug}' "
                 f"!= .claude-plugin/plugin.json '{claude_plug['name']}'."
             )
+
+    for rel, obj in (
+        ("plugin.json", root_plug),
+        (".claude-plugin/plugin.json", claude_plug),
+        (".codex-plugin/plugin.json", codex_plug),
+    ):
+        ver = str(obj.get("version", "")).strip()
+        if ver:
+            declared_versions[rel] = ver
+    if isinstance(claude_mkt.get("metadata"), dict) and claude_mkt["metadata"].get("version"):
+        declared_versions[".claude-plugin/marketplace.json#metadata"] = str(claude_mkt["metadata"]["version"]).strip()
+    if isinstance(claude_mkt.get("plugins"), list):
+        for idx, plug in enumerate(claude_mkt["plugins"]):
+            if isinstance(plug, dict) and plug.get("version"):
+                declared_versions[f".claude-plugin/marketplace.json#plugins[{idx}]"] = str(plug["version"]).strip()
+
+    unique_versions = sorted(set(declared_versions.values()))
+    if len(unique_versions) > 1:
+        summary = ", ".join(f"{k}={v}" for k, v in sorted(declared_versions.items()))
+        errors.append(f"Version mismatch across manifests and skills: {summary}.")
 
     # Validate README relative links and assets
     for readme_name in ("README.md", "README.zh-CN.md"):
