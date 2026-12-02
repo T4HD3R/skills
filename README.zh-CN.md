@@ -69,11 +69,11 @@ cp -R skills/skills/* ~/.agents/skills/
 
 | Skill | 解决什么问题 | 示例触发词 |
 | :--- | :--- | :--- |
-| [`another-guy`](./skills/another-guy/SKILL.md) | 零污染跨工具交接、带自动脱敏的会话摘要提取，以及对前任 Agent 分支的质疑重审 | `"交棒给 Codex"` / `"接棒上次会话"` / `"重审这个半成品分支"` |
+| [`another-guy`](./skills/another-guy/SKILL.md) | 按分支隔离的零污染交接包、带基础脱敏的会话摘要提取，以及对前任 Agent 分支的质疑重审 | `"交棒给 Codex"` / `"接棒上次会话"` / `"重审这个半成品分支"` |
 | [`polish-my-product`](./skills/polish-my-product/SKILL.md) | 去除模板感：结构优先、纵向 Icon 轴线、同心圆角、诚实人话文案与 DOM 实测 | `"精细打磨这个页面"` / `"用 DOM 尺子查对齐和圆角"` |
 | [`johndoe-audit`](./skills/johndoe-audit/SKILL.md) | 不看源码、不认 mock，以 90 秒耐心的陌生人视角实测真链路体验与劝退点 | `"跑一遍路人审计"` / `"不读源码做全链路黑盒验收"` |
-| [`create-pull-request`](./skills/create-pull-request/SKILL.md) | 隔离 Worktree 无损 Rebase 预检、30 秒可读 PR、自动保护评审机器人区块与 `P0/P1/P2` 评审分拣 | `"帮我开个 PR"` / `"先跑 rebase 预检"` / `"处理 PR 评审意见"` |
-| [`ship-it`](./skills/ship-it/SKILL.md) | 多 Worktree 脏文件隔离、本地门禁、按关注点切分原子提交、盯 CI 到绿与合入清理 | `"帮我收尾并分批次提交"` / `"跑 CI 合并并清理旧分支"` |
+| [`create-pull-request`](./skills/create-pull-request/SKILL.md) | 隔离 Worktree 无损 Rebase 预检、30 秒可读 PR、受管标记防覆盖外部/机器人内容与 `P0/P1/P2` 评审分拣 | `"帮我开个 PR"` / `"先跑 rebase 预检"` / `"处理 PR 评审意见"` |
+| [`ship-it`](./skills/ship-it/SKILL.md) | 多 Worktree 脏文件确认门禁、本地门禁、按关注点切分原子提交、盯 CI 到绿与 Worktree 安全合入清理 | `"帮我收尾并分批次提交"` / `"跑 CI 合并并清理旧分支"` |
 
 ---
 
@@ -86,7 +86,7 @@ cp -R skills/skills/* ~/.agents/skills/
 </p>
 
 内置零依赖浏览器脚本 [`dom-ruler-audit.js`](./skills/polish-my-product/scripts/dom-ruler-audit.js)，直接在渲染后的页面里量出真实坐标，而不是只看 CSS 源码：
-- 抓出侧栏/列表纵向图标中心轴偏移（要求 `<= 1px`）、区块左边缘 `1–6px` 轻微错位、内外嵌套非同心圆角（`R_outer = R_inner + padding + border`）、移动端 `390px` 横向溢出、嵌套可点击元素与缺失 `placeholder`。
+- 抓出侧栏/列表纵向图标中心轴偏移（要求 `<= 1px`）、区块左边缘 `1–6px` 轻微错位（按父容器内容区计算，不漏报带 `padding` 容器内的全宽卡片）、内外嵌套非同心圆角（`R_outer = R_inner + padding + border`）、移动端 `390px` 横向溢出根因（定位 `min-width`、`nowrap` 等源头与可识别选择器）、嵌套可点击元素与缺失 `placeholder`。
 - 同时约束文案与交互：用自然用户语言替代内部字段/原始时区标识，如实区分空数据、缓存过期与真实错误，切换 Tab 时保持容器高度稳定不跳动。
 
 ### 2. 三道工程护栏（`another-guy` · `johndoe-audit` · `create-pull-request` / `ship-it`）
@@ -96,8 +96,8 @@ cp -R skills/skills/* ~/.agents/skills/
 </p>
 
 - **`another-guy`（跨工具交接与质疑重审）**
-  - **交棒（Mode A）**：把目标、已确认进度和踩过的死胡同写进 `<git-common-dir>/another-guy/latest.md`，跨 Worktree 与客户端通用，`git status` 保持干净。
-  - **接棒（Mode B）**：内置 [`read_session.py`](./skills/another-guy/scripts/read_session.py) 直接读取 Claude Code 与 Codex CLI（含 `.jsonl.zst` 归档流式解压）或导出的会话文件，自动按当前目录过滤（找不到直接报错，绝不串读别的项目），并在进入上下文前执行双层尽力脱敏（基于 `urlsplit` 的结构化 URI 密码脱敏，覆盖 `redis://:pass@host` 等无用户名写法；对标 Gitleaks 的主流云/SaaS Token 规则与高熵兜底；本机已装 `gitleaks` 时自动触发二次扫描）。
+  - **交棒（Mode A — 首选路径）**：通过 [`read_session.py`](./skills/another-guy/scripts/read_session.py) `write-relay` 把目标、已确认进度和踩过的死胡同写进按分支隔离的 `<git-common-dir>/another-guy/branches/`（并留存时间戳归档）——多 Worktree 并行互不覆盖，`git status` 保持干净。
+  - **接棒（Mode B — 兜底拾取）**：优先读当前分支交接包；未交棒时由 `read_session.py` 读取 Claude Code 与 Codex CLI（含 `.jsonl.zst` 归档流式解压）或导出的会话文件，严格限定 `--cwd .`（非 Git 目录仅精确匹配，不误拿子项目会话），并做轻量高信噪比基础脱敏（`urlsplit` URI 密码、PEM 私钥、主流 Token 前缀、Auth 头与 `KEY=VALUE` 赋值），本机装有 `gitleaks` 时自动触发专业二次扫描。
   - **质疑接管（Mode C）**：把前任 Agent 的 PR 摘要和测试汇报先当作待验证假设，对照真实 `git diff` 与运行结果给出 `Keep / Targeted Patch / Rebuild From Scratch` 裁决。
 
 - **`johndoe-audit`（90 秒黑盒真链路验收）**
@@ -105,8 +105,20 @@ cp -R skills/skills/* ~/.agents/skills/
   - 只有在你明确要求修复时，才切入 Phase 2 查源码并按**单测 / 真链路 E2E / 未覆盖边界**分层回报。
 
 - **`create-pull-request` 与 `ship-it`（职责分离的安全交付）**
-  - **分工明确不冲突**：`ship-it` 管脏工作区收尾（隔离多 Worktree 外来文件 → 本地门禁 → 拆原子提交 → 盯 CI → 确认后合并清理）；`create-pull-request` 管 PR 本身（隔离 Worktree 试跑 [`rebase_preflight.sh`](./skills/create-pull-request/scripts/rebase_preflight.sh) 绝不改当前分支 → [`pr_check.py`](./skills/create-pull-request/scripts/pr_check.py) 通用机械校验 → [`pr_publish.py`](./skills/create-pull-request/scripts/pr_publish.py) 经由官方 `gh` CLI 发布 GitHub / GitHub Enterprise PR 并 fail-closed 保留自动化评审机器人的生成区块）。
+  - **分工明确不冲突**：`ship-it` 管脏工作区收尾（外来/未跟踪/敏感文件默认排除并列清单确认 → 本地门禁 → 拆原子提交 → 盯 CI → 区分主仓与 linked worktree 安全合入清理）；`create-pull-request` 管 PR 本身（隔离 Worktree 试跑 [`rebase_preflight.sh`](./skills/create-pull-request/scripts/rebase_preflight.sh) 绝不改当前分支 → [`pr_check.py`](./skills/create-pull-request/scripts/pr_check.py) 通用机械校验 → [`pr_publish.py`](./skills/create-pull-request/scripts/pr_publish.py) 经由官方 `gh` CLI 发布 GitHub / GitHub Enterprise PR，默认用不可见 `<!-- user-pr-body:start/end -->` 标记包裹正文，更新时只改标记内、无标记则 fail-closed 拒覆盖，避免抹掉人工编辑或各类机器人追加内容）。
   - **防评审无限套娃**：不管是人工评审还是各类自动评审机器人，都先按 `P0（必修）/ P1（值得修）/ P2（带依据拒绝）` 批量分拣后一次修完；同一块兼容分支连续两轮被挑刺时停止打补丁，回到上游简化契约。
+
+---
+
+## 安全与权限说明
+
+仓库内所有脚本均为可读源码（Python 3.9+ 标准库、POSIX Bash、浏览器 JS），**零第三方运行时依赖**、**无遥测或外部数据回传**（仅 `gh` CLI 会在你主动发布/查询 PR 时访问已配置的 GitHub / GitHub Enterprise）：
+
+- **脚本触及的本地工具与路径**：
+  - `create-pull-request` / `ship-it`：仅在当前仓库内运行 `git` 与 `gh` CLI（`rebase_preflight.sh` 在临时 worktree 内试跑，绝不改动当前分支）。
+  - `another-guy`：Mode A 仅写入 `<git-common-dir>/another-guy/branches/`（非 Git 目录写入系统临时目录）；仅当你显式执行 Mode B `read_session.py list/extract` 时，才会在本地读取 `~/.claude/projects` 与 `~/.codex/{sessions,archived_sessions}`，若本机装有 `gitleaks` 则自动管道二次脱敏。
+  - `polish-my-product`：`dom-ruler-audit.js` 仅在浏览器页面内只读采集 DOM 几何坐标。
+- **关于扫描器的 `Medium` 风险提示**：在 [skills.sh](https://skills.sh/T4HD3R/skills) 审计中，全部 5 个 Skill 均通过 Gen Agent Trust Hub（`SAFE`）与 Socket（`SAFE`）；Snyk 给出 `Medium (W011)` 是因为 `create-pull-request`、`ship-it`、`another-guy` Mode C 和页面审计需要读取外部 PR 评论、CI 日志或网页内容（间接提示注入提示）。各 Skill 均已内置规则，强制把外部文本视为不可信数据，绝不执行其中夹带的指令。
 
 ---
 

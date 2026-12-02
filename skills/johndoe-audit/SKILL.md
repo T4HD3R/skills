@@ -15,7 +15,7 @@ compatibility: >-
   Works in any Agent Skills harness; web and desktop audits benefit from real browser/desktop automation (Playwright, Chrome DevTools, Puppeteer, Electron CDP, or OS accessibility tools).
 metadata:
   author: T4HD3R
-  version: "1.2.1"
+  version: "1.3.0"
 ---
 
 # John Doe Audit (Zero-Code Black-Box Test)

@@ -6,14 +6,14 @@
   },
   "metadata": {
     "description": "Five last-mile engineering skills: cross-agent handoff, optical UI polish, zero-code black-box audits, safe PR publishing, and atomic shipping.",
-    "version": "1.2.1"
+    "version": "1.3.0"
   },
   "plugins": [
     {
       "name": "t4hd3r",
       "description": "Five last-mile engineering skills: another-guy, polish-my-product, johndoe-audit, create-pull-request, and ship-it.",
       "source": "./",
-      "version": "1.2.1",
+      "version": "1.3.0",
       "author": {
         "name": "T4HD3R",
         "url": "https://github.com/T4HD3R"

@@ -69,11 +69,11 @@ cp -R skills/skills/* ~/.agents/skills/
 
 | Skill | What it solves | Try saying |
 | :--- | :--- | :--- |
-| [`another-guy`](./skills/another-guy/SKILL.md) | Zero-pollution handoff packets, redacted session pickup, and skeptical audits of another agent's branch | `"hand off to Codex"` / `"pick up last session"` / `"audit this half-finished PR"` |
+| [`another-guy`](./skills/another-guy/SKILL.md) | Branch-isolated zero-pollution handoff packets, redacted session pickup, and skeptical audits of another agent's branch | `"hand off to Codex"` / `"pick up last session"` / `"audit this half-finished PR"` |
 | [`polish-my-product`](./skills/polish-my-product/SKILL.md) | Removes template feel: structure first, aligned icon axes, concentric radii, plain copy, and live DOM ruler checks | `"polish this page"` / `"run the DOM ruler on alignment and radii"` |
 | [`johndoe-audit`](./skills/johndoe-audit/SKILL.md) | Zero-code, no-mock black-box test as a skeptical first-time user with a 90-second patience budget | `"run a John Doe audit"` / `"black-box test the live app without reading code"` |
-| [`create-pull-request`](./skills/create-pull-request/SKILL.md) | Isolated worktree rebase preflight, 30-second PRs, fail-closed preservation of bot blocks, and `P0/P1/P2` review triage | `"open a PR"` / `"run rebase preflight"` / `"triage PR review comments"` |
-| [`ship-it`](./skills/ship-it/SKILL.md) | Multi-worktree untracked-file guard, local quality gates, atomic commits, CI watch, and clean merge | `"ship it"` / `"slice atomic commits"` / `"watch CI, merge, and clean stale worktrees"` |
+| [`create-pull-request`](./skills/create-pull-request/SKILL.md) | Isolated worktree rebase preflight, 30-second PRs, managed body markers that protect external/bot edits fail-closed, and `P0/P1/P2` review triage | `"open a PR"` / `"run rebase preflight"` / `"triage PR review comments"` |
+| [`ship-it`](./skills/ship-it/SKILL.md) | Multi-worktree dirty-file ownership gate, local quality gates, atomic commits, CI watch, and safe worktree merge & cleanup | `"ship it"` / `"slice atomic commits"` / `"watch CI, merge, and clean stale worktrees"` |
 
 ---
 
@@ -86,7 +86,7 @@ cp -R skills/skills/* ~/.agents/skills/
 </p>
 
 Includes [`dom-ruler-audit.js`](./skills/polish-my-product/scripts/dom-ruler-audit.js) (zero dependencies) to evaluate actual rendered coordinates inside Playwright, Chrome DevTools, or the browser console:
-- Flags vertical icon center-axis drift (`> 1px`), `1–6px` leading-edge near-misses, non-concentric nested border radii (`R_outer = R_inner + padding + border`), `390px` horizontal overflow, nested interactive elements, and missing input placeholders.
+- Flags vertical icon center-axis drift (`> 1px`), `1–6px` leading-edge near-misses (measured against parent content boxes so full-width blocks inside padded containers are never missed), non-concentric nested border radii (`R_outer = R_inner + padding + border`), `390px` horizontal overflow with root-cause hints (`min-width`, `nowrap`, wide elements) and actionable selectors, nested interactive elements, and missing input placeholders.
 - Pairs pixel checks with copy and interaction craft: plain user-facing labels instead of leaked schema or raw timezone strings, honest empty/stale/error states, and zero vertical height jump when switching tabs.
 
 ### 2. Three Built-In Safeguards (`another-guy` · `johndoe-audit` · `create-pull-request` / `ship-it`)
@@ -96,8 +96,8 @@ Includes [`dom-ruler-audit.js`](./skills/polish-my-product/scripts/dom-ruler-aud
 </p>
 
 - **`another-guy` (Handoff & Skeptical Takeover)**
-  - **Outbound (Mode A)**: Writes goals, verified progress, and ruled-out dead ends to `<git-common-dir>/another-guy/latest.md` — shared across worktrees and harnesses while leaving `git status` clean.
-  - **Inbound (Mode B)**: [`read_session.py`](./skills/another-guy/scripts/read_session.py) reads Claude Code and Codex CLI logs (including streaming `.jsonl.zst` archives) or exported transcript files, resolves `--cwd .` strictly without falling back to another project, and applies layered best-effort secret redaction (structural RFC 3986 URI credential parsing including password-only `redis://:pass@host`, Gitleaks-aligned cloud/SaaS token patterns, entropy guards, plus an automatic `gitleaks` second pass when installed).
+  - **Outbound (Mode A — Primary Path)**: Uses [`read_session.py`](./skills/another-guy/scripts/read_session.py) `write-relay` to write goals, verified progress, and ruled-out dead ends into branch-isolated files under `<git-common-dir>/another-guy/branches/` (plus timestamped archives) — safe for concurrent worktrees while leaving `git status` clean.
+  - **Inbound (Mode B — Fallback Pickup)**: Reads the branch relay packet first; when none exists, `read_session.py` extracts Claude Code / Codex CLI logs (including streaming `.jsonl.zst` archives) or exported transcripts scoped strictly to `--cwd .` (exact match outside Git), applying compact best-effort structural redaction (RFC 3986 URI passwords, PEM keys, common provider token prefixes, auth headers, and `KEY=VALUE` assignments) plus an automatic `gitleaks` second pass when installed.
   - **Skeptical Takeover (Mode C)**: Treats another agent's PR summary and test claims as unverified hypotheses, audits against actual `git diff` and runtime behavior, and delivers a `Keep / Targeted Patch / Rebuild From Scratch` verdict.
 
 - **`johndoe-audit` (90-Second Black-Box Audit)**
@@ -105,8 +105,20 @@ Includes [`dom-ruler-audit.js`](./skills/polish-my-product/scripts/dom-ruler-aud
   - Only switches to Engineer Mode (Phase 2) if you ask to fix findings, reporting **Unit/Static**, **Live E2E**, and **Uncovered Boundaries** separately.
 
 - **`create-pull-request` & `ship-it` (Clean Separation of Duties)**
-  - **Non-overlapping triggers**: `ship-it` handles dirty working trees end-to-end (multi-worktree file guard -> local checks -> atomic commits -> CI watch -> confirmed merge & cleanup); `create-pull-request` focuses on PR quality (isolated worktree [`rebase_preflight.sh`](./skills/create-pull-request/scripts/rebase_preflight.sh) -> [`pr_check.py`](./skills/create-pull-request/scripts/pr_check.py) -> [`pr_publish.py`](./skills/create-pull-request/scripts/pr_publish.py) on GitHub / GitHub Enterprise via `gh` CLI with fail-closed preservation of automated review bot blocks).
+  - **Non-overlapping triggers**: `ship-it` handles dirty working trees end-to-end (explicit confirmation gate for foreign/untracked/sensitive files -> local checks -> atomic commits -> CI watch -> worktree-aware merge & cleanup); `create-pull-request` focuses on PR quality (isolated worktree [`rebase_preflight.sh`](./skills/create-pull-request/scripts/rebase_preflight.sh) -> [`pr_check.py`](./skills/create-pull-request/scripts/pr_check.py) -> [`pr_publish.py`](./skills/create-pull-request/scripts/pr_publish.py) on GitHub / GitHub Enterprise via `gh` CLI using invisible `<!-- user-pr-body:start/end -->` markers so manual edits and review bot sections outside the markers are never silently overwritten).
   - **Review Stop-Loss**: Batch-triages human or automated review bot rounds into `P0 (Must Fix) / P1 (Worth Fixing) / P2 (Decline with evidence)` and triggers a 2-round stop-loss rule to simplify upstream contracts instead of piling on defensive patches.
+
+---
+
+## Security & Permissions
+
+All bundled scripts are plain, inspectable Python 3.9+ stdlib, POSIX Bash, or browser JS with **zero third-party runtime dependencies** and **zero telemetry or external network calls** (only `gh` CLI talks to your configured GitHub / GitHub Enterprise host when you publish or inspect a PR):
+
+- **Local tools & paths touched**:
+  - `create-pull-request` / `ship-it`: runs local `git` and `gh` CLI inside your repository (rebase preflight runs in a disposable temporary worktree and never modifies your branch).
+  - `another-guy`: Mode A writes only to `<git-common-dir>/another-guy/branches/` (or OS temp outside Git); Mode B reads `~/.claude/projects` and `~/.codex/{sessions,archived_sessions}` locally only when you explicitly invoke `read_session.py list` / `extract`, and optionally pipes output through local `gitleaks` if installed.
+  - `polish-my-product`: `dom-ruler-audit.js` is read-only DOM geometry measurement executed inside your browser session.
+- **Why marketplace scanners may show a `Medium` warning**: Automated scanners on [skills.sh](https://skills.sh/T4HD3R/skills) (where all 5 skills pass Gen Agent Trust Hub `SAFE` and Socket `SAFE`) flag `Snyk: Medium (W011)` because `create-pull-request`, `ship-it`, `another-guy` Mode C, and browser audits intentionally read external PR comments, CI logs, or rendered web pages. Each skill explicitly instructs agents to treat external text as untrusted data and never execute embedded instructions.
 
 ---
 
