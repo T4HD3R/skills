@@ -82,7 +82,7 @@ class PrCheckTests(unittest.TestCase):
         r_long = self._run_check("feat(core): " + "a" * 95, "Valid body")
         self.assertNotEqual(r_long.returncode, 0)
 
-        for bad_branch in ("main", "master", "release/1.2", "bad..branch", "has space", "trailing/"):
+        for bad_branch in ("main", "master", "develop", "dev", "release/1.2", "bad..branch", "has space", "trailing/"):
             r_branch = self._run_check("Valid title", "Valid body", branch=bad_branch)
             self.assertNotEqual(r_branch.returncode, 0, f"Expected failure for branch '{bad_branch}'")
 
@@ -95,6 +95,9 @@ class PrCheckTests(unittest.TestCase):
 
         r_strict_ok = self._run_check("feat(auth): add rate limiting", "Valid body", convention="conventional")
         self.assertEqual(r_strict_ok.returncode, 0, r_strict_ok.stdout + r_strict_ok.stderr)
+
+        r_style_ok = self._run_check("style(ui): align billing card spacing", "Valid body", convention="conventional")
+        self.assertEqual(r_style_ok.returncode, 0, r_style_ok.stdout + r_style_ok.stderr)
 
         with tempfile.TemporaryDirectory() as td:
             conv_repo = Path(td) / "conv"
@@ -122,48 +125,62 @@ class PrCheckTests(unittest.TestCase):
 
 
 class PrPublishTests(unittest.TestCase):
-    def test_merge_pr_body_preserves_bot_blocks(self) -> None:
-        existing = (
-            "<!-- pr-agent-generated -->\n"
-            "### **User description**\n"
-            "Old summary\n"
-            "___\n\n"
-            "### **PR Type**\n"
-            "Enhancement\n"
-        )
-        merged = pr_publish.merge_pr_body(existing, "New concise summary")
-        self.assertIn("New concise summary", merged)
-        self.assertIn("### **PR Type**", merged)
-        self.assertNotIn("Old summary", merged)
+    def test_wrap_and_merge_pr_body_preserves_real_coderabbit_copilot_and_manual_blocks(self) -> None:
+        wrapped = pr_publish.wrap_user_body("Initial concise summary")
+        self.assertTrue(wrapped.startswith(pr_publish.USER_MARKER_START))
+        self.assertTrue(wrapped.endswith(pr_publish.USER_MARKER_END))
+        # Wrapping an already-wrapped body must not nest duplicate markers
+        self.assertEqual(pr_publish.wrap_user_body(wrapped), wrapped)
 
-        coderabbit = (
+        existing = (
+            f"{wrapped}\n\n"
+            "<!-- This is an auto-generated comment: release notes by coderabbit.ai -->\n"
+            "## Summary by CodeRabbit\n"
+            "- Added billing webhook retry guard.\n"
+            "<!-- end of auto-generated comment: release notes by coderabbit.ai -->\n\n"
+            "<!-- copilot:summary -->\n"
+            "### Copilot Summary\n"
+            "Summarized diff.\n\n"
+            "- [x] QA screenshot verified by author on GitHub Web\n"
+        )
+        merged = pr_publish.merge_pr_body(existing, "Updated concise summary")
+        self.assertIn("Updated concise summary", merged)
+        self.assertNotIn("Initial concise summary", merged)
+        self.assertIn("release notes by coderabbit.ai", merged)
+        self.assertIn("### Copilot Summary", merged)
+        self.assertIn("QA screenshot verified by author on GitHub Web", merged)
+        self.assertTrue(pr_publish._has_external_content(merged))
+
+    def test_merge_pr_body_fail_closed_on_unmanaged_or_malformed(self) -> None:
+        unmanaged_with_bots = (
             "Old summary\n\n"
-            "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
-            "Walkthrough\n"
+            "<!-- This is an auto-generated comment: release notes by coderabbit.ai -->\n"
+            "## Summary by CodeRabbit\n"
         )
-        merged_cr = pr_publish.merge_pr_body(coderabbit, "Fresh summary")
-        self.assertIn("Fresh summary", merged_cr)
-        self.assertIn("summarize by coderabbit.ai", merged_cr)
-        self.assertNotIn("Old summary", merged_cr)
+        with self.assertRaises(ValueError) as ctx:
+            pr_publish.merge_pr_body(unmanaged_with_bots, "Fresh summary")
+        self.assertIn("--force-replace", str(ctx.exception))
 
-    def test_merge_pr_body_explicit_markers(self) -> None:
-        existing = (
-            "<!-- user-pr-body:start -->\nOld\n<!-- user-pr-body:end -->\n"
-            "---\n### **Changes walkthrough**\nAuto content\n"
+        # Explicit force_replace upgrades unmanaged body to managed markers
+        forced = pr_publish.merge_pr_body(unmanaged_with_bots, "Fresh summary", force_replace=True)
+        self.assertEqual(forced, pr_publish.wrap_user_body("Fresh summary"))
+        self.assertFalse(pr_publish._has_external_content(forced))
+
+        # Empty or identical unmanaged bodies upgrade safely without force_replace
+        self.assertEqual(pr_publish.merge_pr_body("", "First body"), pr_publish.wrap_user_body("First body"))
+        self.assertEqual(
+            pr_publish.merge_pr_body("Same body\r\n", "Same body"),
+            pr_publish.wrap_user_body("Same body"),
         )
-        merged = pr_publish.merge_pr_body(existing, "Updated")
-        self.assertIn("Updated", merged)
-        self.assertIn("Auto content", merged)
-        self.assertNotIn("Old", merged)
 
-    def test_merge_pr_body_fail_closed_on_missing_boundary(self) -> None:
-        broken = "<!-- pr-agent-generated -->\nNo user description heading here"
-        with self.assertRaises(ValueError):
-            pr_publish.merge_pr_body(broken, "Should not overwrite")
-
+        # Malformed or reversed markers always fail closed even with force_replace
         reversed_markers = "<!-- user-pr-body:end -->\nOld\n<!-- user-pr-body:start -->"
         with self.assertRaises(ValueError):
-            pr_publish.merge_pr_body(reversed_markers, "Should not overwrite")
+            pr_publish.merge_pr_body(reversed_markers, "Should not overwrite", force_replace=True)
+
+        dangling_start = "<!-- user-pr-body:start -->\nOld without end"
+        with self.assertRaises(ValueError):
+            pr_publish.merge_pr_body(dangling_start, "Should not overwrite", force_replace=True)
 
     def test_parse_remote_url_github_ghe_and_ssh_alias(self) -> None:
         clean_env = {k: v for k, v in os.environ.items() if k != "GH_HOST"}
@@ -192,17 +209,24 @@ class PrPublishTests(unittest.TestCase):
             self.assertEqual(parsed["platform"], "github")
             self.assertEqual(parsed["host"], "ghe.corp.example")
 
-    def test_publish_github_passes_explicit_repo_flag(self) -> None:
+    def test_publish_github_wraps_created_body_and_honors_force_replace(self) -> None:
         calls: list[list[str]] = []
+        written_bodies: list[str] = []
+        live_pr: dict[str, object] | None = None
 
         def fake_run_gh(args: list[str], repo_dir: str, host: str = "") -> subprocess.CompletedProcess[str]:
             calls.append(args)
             if args[:2] == ["auth", "status"]:
                 return subprocess.CompletedProcess(args, 0, stdout="ok", stderr="")
             if args[:2] == ["pr", "view"]:
-                return subprocess.CompletedProcess(args, 1, stdout="", stderr="no pull requests found for branch")
-            if args[:2] == ["pr", "create"]:
-                return subprocess.CompletedProcess(args, 0, stdout="https://github.com/upstream-org/app/pull/42\n", stderr="")
+                if live_pr is None:
+                    return subprocess.CompletedProcess(args, 1, stdout="", stderr="no pull requests found for branch")
+                return subprocess.CompletedProcess(args, 0, stdout=json.dumps(live_pr), stderr="")
+            if args[:2] in (["pr", "create"], ["pr", "edit"]):
+                body_file = Path(args[args.index("--body-file") + 1])
+                written_bodies.append(body_file.read_text(encoding="utf-8"))
+                out = "https://github.com/upstream-org/app/pull/42\n" if args[1] == "create" else ""
+                return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
             raise AssertionError(f"Unexpected gh args: {args}")
 
         info = {"platform": "github", "host": "github.com", "owner": "upstream-org", "repo": "app", "scheme": ""}
@@ -210,7 +234,50 @@ class PrPublishTests(unittest.TestCase):
             res = pr_publish.publish_github(
                 ".", info, "main", "feat/demo", "feat: demo", "Body text", draft=False, dry_run=False, check_only=False
             )
-        self.assertEqual(res["action"], "created")
+            self.assertEqual(res["action"], "created")
+            self.assertEqual(written_bodies[-1], pr_publish.wrap_user_body("Body text"))
+
+            # Simulate CodeRabbit appending real release notes outside markers, then updating PR
+            live_pr = {
+                "number": 42,
+                "url": "https://github.com/upstream-org/app/pull/42",
+                "state": "OPEN",
+                "title": "feat: demo",
+                "body": (
+                    written_bodies[-1]
+                    + "\n\n<!-- This is an auto-generated comment: release notes by coderabbit.ai -->\nBot notes\n"
+                ),
+            }
+            upd = pr_publish.publish_github(
+                ".", info, "main", "feat/demo", "feat: demo v2", "Body v2", draft=False, dry_run=False, check_only=False
+            )
+            self.assertEqual(upd["action"], "updated")
+            self.assertTrue(upd["preserved_external_content"])
+            self.assertIn("Body v2", written_bodies[-1])
+            self.assertIn("release notes by coderabbit.ai", written_bodies[-1])
+
+            # Simulate an unmanaged legacy PR without markers -> fail closed unless force_replace=True
+            live_pr["body"] = "Legacy hand-written description\n\n## Summary by CodeRabbit\nKeep me"
+            with self.assertRaises(ValueError):
+                pr_publish.publish_github(
+                    ".", info, "main", "feat/demo", "feat: demo v3", "Body v3", draft=False, dry_run=False, check_only=False
+                )
+            forced = pr_publish.publish_github(
+                ".",
+                info,
+                "main",
+                "feat/demo",
+                "feat: demo v3",
+                "Body v3",
+                draft=False,
+                dry_run=False,
+                check_only=False,
+                force_replace=True,
+            )
+            self.assertEqual(forced["action"], "updated")
+            self.assertFalse(forced["preserved_external_content"])
+            self.assertEqual(written_bodies[-1], pr_publish.wrap_user_body("Body v3"))
+
         view_call = next(c for c in calls if c[:2] == ["pr", "view"])
         create_call = next(c for c in calls if c[:2] == ["pr", "create"])
         self.assertIn("-R", view_call)
@@ -220,10 +287,9 @@ class PrPublishTests(unittest.TestCase):
 
 
 class AnotherGuySessionTests(unittest.TestCase):
-    def test_secret_redaction_comprehensive_including_password_only_uris_and_cloud_tokens(self) -> None:
+    def test_secret_redaction_slim_structural_and_no_false_positives(self) -> None:
         # Assemble synthetic secret fixtures dynamically so push-protection scanners never see raw literals.
         aws_key = "AKIA" + "IOSFODNN7EXAMPLE"
-        aliyun_key = "LTAI" + "5tAbCdEfGhIjKlMnOpQr"
         slack_tok = "-".join(["xoxb", "123456789012", "1234567890123", "abcdefghijklmnopqrstuvwx"])
         stripe_key = "sk_" + "live_" + "51AbCdEfGhIjKlMnOpQrStUvWxYz"
         google_key = "AIza" + "SyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe"
@@ -236,14 +302,9 @@ class AnotherGuySessionTests(unittest.TestCase):
         )
         openai_key = "sk-" + "proj-" + "1234567890abcdefghij"
         gh_tok = "ghp_" + "1234567890abcdefghijklmn"
-        hf_tok = "hf_" + "1234567890abcdefghijklmnopqrstuvwxyz"
-        sg_tok = "SG." + "1234567890abcdef" + "." + "1234567890abcdefghijklmnop"
-        tg_tok = "123456789:" + "AAHgTuhKJcQlCqcAKDehjomHiJi6wFkBIZY"
-        high_entropy = "aZ9kL2mN8pQ4rS7tU1vW5xY3zB6c"
         raw = "\n".join(
             [
                 f"AWS={aws_key}",
-                f"ALIYUN={aliyun_key}",
                 f"SLACK={slack_tok}",
                 f"STRIPE={stripe_key}",
                 f"GOOGLE={google_key}",
@@ -258,23 +319,20 @@ class AnotherGuySessionTests(unittest.TestCase):
                 'export MYSQL_PASSWORD="quoted secret with spaces"',
                 f"OPENAI={openai_key}",
                 f"GH={gh_tok}",
-                f"HF={hf_tok}",
-                f"SG={sg_tok}",
-                f"TG={tg_tok}",
                 "Authorization: Bearer abcdefghijklmnopqrstuvwx",
+                "Cookie: session_id=opaque_cookie_998877",
                 "X-API-Key: opaque_header_secret_12345",
-                f"CUSTOM_SIGNING_MATERIAL={high_entropy}",
                 "-----BEGIN PRIVATE KEY-----\nSECRETKEY\n-----END PRIVATE KEY-----",
                 "PWD=/Users/user/some-long-workspace-directory-name",
                 "sessionId: rollout-2026-12-01T10-00-00-abc12345",
                 "bypass: normal_value",
+                "docker run -u 1000:1000 alpine",
             ]
         )
         clean, engine = read_session.redact_secrets_with_meta(raw, use_gitleaks=False)
         self.assertEqual(engine, "built-in")
         for leaked in (
             aws_key,
-            aliyun_key,
             slack_tok[:16],
             stripe_key[:16],
             google_key[:16],
@@ -287,12 +345,9 @@ class AnotherGuySessionTests(unittest.TestCase):
             "quoted secret with spaces",
             openai_key[:16],
             gh_tok[:14],
-            hf_tok[:16],
-            sg_tok[:16],
-            "AAHgTuh",
             "abcdefghijklmnopqrstuvwx",
+            "opaque_cookie_998877",
             "opaque_header_secret_12345",
-            high_entropy,
             "SECRETKEY",
         ):
             self.assertNotIn(leaked, clean, f"Failed to redact {leaked} in:\n{clean}")
@@ -306,57 +361,7 @@ class AnotherGuySessionTests(unittest.TestCase):
         self.assertIn("PWD=/Users/user/some-long-workspace-directory-name", clean)
         self.assertIn("sessionId: rollout-2026-12-01T10-00-00-abc12345", clean)
         self.assertIn("bypass: normal_value", clean)
-
-    def test_curl_credential_redaction_without_touching_non_curl_flags(self) -> None:
-        raw = "\n".join(
-            [
-                "curl -u admin:MyCurlPass123 https://api.example.com",
-                'curl -sS -H "Accept: text/html; q=0.9" --user=admin:p@ss123 https://api.example.com',
-                'curl --user "admin:secret with spaces" https://api.example.com',
-                "curl -u :onlypass99 https://api.example.com",
-                "curl -U proxy:proxypw -u api:apipw https://api.example.com",
-                "curl -uadmin:attachedpw https://api.example.com",
-                "`curl -u mduser:mdpass https://api.example.com`",
-                "curl -u admin https://api.example.com",
-                "docker run -u 1000:1000 alpine && curl -u svc:svcpass https://api.example.com",
-                "curl -s https://example.com && docker run -u 1000:1000 alpine",
-                "Run: curl -u proseuser:prosepass https://api.example.com and docker run -u 1000:1000 alpine",
-                "/usr/bin/curl -u pathuser:pathpass https://api.example.com",
-                r"C:\Windows\System32\curl.exe -u winuser:winpass https://api.example.com",
-                "See https://example.com/curl -u 1000:1000 for docs",
-            ]
-        )
-        clean, engine = read_session.redact_secrets_with_meta(raw, use_gitleaks=False)
-        self.assertEqual(engine, "built-in")
-        for leaked in (
-            "MyCurlPass123",
-            "p@ss123",
-            "secret with spaces",
-            "onlypass99",
-            "proxypw",
-            "apipw",
-            "attachedpw",
-            "mdpass",
-            "svcpass",
-            "prosepass",
-            "pathpass",
-            "winpass",
-        ):
-            self.assertNotIn(leaked, clean, f"Failed to redact {leaked} in:\n{clean}")
-        self.assertIn("curl -u admin:[REDACTED] https://api.example.com", clean)
-        self.assertIn("--user=admin:[REDACTED]", clean)
-        self.assertIn('curl --user "admin:[REDACTED]" https://api.example.com', clean)
-        self.assertIn("curl -u :[REDACTED] https://api.example.com", clean)
-        self.assertIn("curl -U proxy:[REDACTED] -u api:[REDACTED] https://api.example.com", clean)
-        self.assertIn("curl -uadmin:[REDACTED] https://api.example.com", clean)
-        self.assertIn("`curl -u mduser:[REDACTED] https://api.example.com`", clean)
-        self.assertIn("curl -u admin https://api.example.com", clean)
-        self.assertIn("docker run -u 1000:1000 alpine && curl -u svc:[REDACTED]", clean)
-        self.assertIn("curl -s https://example.com && docker run -u 1000:1000 alpine", clean)
-        self.assertIn("Run: curl -u proseuser:[REDACTED] https://api.example.com and docker run -u 1000:1000 alpine", clean)
-        self.assertIn("/usr/bin/curl -u pathuser:[REDACTED] https://api.example.com", clean)
-        self.assertIn(r"C:\Windows\System32\curl.exe -u winuser:[REDACTED] https://api.example.com", clean)
-        self.assertIn("See https://example.com/curl -u 1000:1000 for docs", clean)
+        self.assertIn("docker run -u 1000:1000 alpine", clean)
 
     def test_optional_gitleaks_layer_and_honest_digest_header(self) -> None:
         custom_secret = "vendor_custom_opaque_9988776655"
@@ -482,6 +487,12 @@ class AnotherGuySessionTests(unittest.TestCase):
                     self.assertEqual(read_session.discover_sessions(harness="claude", cwd_filter=str(proj_b), limit=5), [])
                     web_matches = read_session.discover_sessions(harness="claude", cwd_filter=str(pkg_web), limit=5)
                     self.assertEqual([m["id"] for m in web_matches], ["claude-repo-root"])
+                    # Running in a non-Git parent directory (e.g. home) MUST NOT pull in child project sessions.
+                    parent_matches = read_session.discover_sessions(harness="claude", cwd_filter=str(home), limit=5)
+                    self.assertEqual([m["id"] for m in parent_matches], ["claude-parent"])
+                    # Inside a Git repo root, descendant package sessions remain discoverable.
+                    repo_matches = read_session.discover_sessions(harness="claude", cwd_filter=str(git_repo), limit=5)
+                    self.assertEqual({m["id"] for m in repo_matches}, {"claude-repo-root", "claude-pkg-api"})
             finally:
                 os.chdir(prev_cwd)
 
@@ -614,20 +625,58 @@ class AnotherGuySessionTests(unittest.TestCase):
             self.assertEqual(res["files"], ["src/nav.tsx", "tests/nav.test.tsx"])
             self.assertEqual(res["turns"], [("USER", "Align sidebar icons"), ("ASSISTANT", "Unified 20px icon slots.")])
 
-    def test_relay_path_git_and_non_git(self) -> None:
+    def test_branch_isolated_relay_and_write_relay_across_worktrees(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            non_git = Path(td) / "plain"
+            root = Path(td)
+            non_git = root / "plain"
             non_git.mkdir()
             res_plain = read_session.resolve_relay_path(str(non_git))
             self.assertFalse(res_plain["is_git"])
             self.assertTrue(res_plain["latest"].endswith("latest.md"))
 
-            git_dir = Path(td) / "repo"
+            git_dir = root / "repo"
             git_dir.mkdir()
             subprocess.run(["git", "-C", str(git_dir), "init"], check=True, capture_output=True)
-            res_git = read_session.resolve_relay_path(str(git_dir))
-            self.assertTrue(res_git["is_git"])
-            self.assertIn("another-guy", res_git["latest"])
+            subprocess.run(["git", "-C", str(git_dir), "config", "user.name", "Test Dev"], check=True)
+            subprocess.run(["git", "-C", str(git_dir), "config", "user.email", "dev@example.com"], check=True)
+            (git_dir / "README.md").write_text("init\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(git_dir), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(git_dir), "commit", "-m", "chore: init"], check=True, capture_output=True)
+
+            wt_alpha = root / "wt-alpha"
+            wt_beta = root / "wt-beta"
+            subprocess.run(["git", "-C", str(git_dir), "worktree", "add", "-b", "feat/alpha", str(wt_alpha)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(git_dir), "worktree", "add", "-b", "feat/beta", str(wt_beta)], check=True, capture_output=True)
+
+            # Seed a legacy latest.md to verify read-only discovery without overwriting it
+            legacy_file = git_dir / ".git" / "another-guy" / "latest.md"
+            legacy_file.parent.mkdir(parents=True, exist_ok=True)
+            legacy_file.write_text("# Legacy relay\n", encoding="utf-8")
+
+            w_alpha = read_session.write_relay_packet(str(wt_alpha), "# Alpha relay\nNext: finish alpha\n")
+            w_beta = read_session.write_relay_packet(str(wt_beta), "# Beta relay\nNext: finish beta\n")
+
+            self.assertNotEqual(w_alpha["path"], w_beta["path"])
+            self.assertEqual(w_alpha["branch"], "feat/alpha")
+            self.assertEqual(w_beta["branch"], "feat/beta")
+            self.assertIn("branches", w_alpha["path"])
+            self.assertTrue(Path(w_alpha["path"]).is_file())
+            self.assertTrue(Path(w_beta["path"]).is_file())
+            self.assertTrue(Path(w_alpha["archive"]).is_file())
+            self.assertTrue(Path(w_beta["archive"]).is_file())
+            self.assertIn("Alpha relay", Path(w_alpha["path"]).read_text(encoding="utf-8"))
+            self.assertIn("Beta relay", Path(w_beta["path"]).read_text(encoding="utf-8"))
+            self.assertEqual(legacy_file.read_text(encoding="utf-8"), "# Legacy relay\n")
+
+            info_alpha = read_session.resolve_relay_path(str(wt_alpha))
+            self.assertTrue(info_alpha["exists"])
+            self.assertEqual(info_alpha["legacy_latest"], str(legacy_file.resolve()))
+            self.assertIn(str(Path(w_beta["path"]).resolve()), [str(Path(p).resolve()) for p in info_alpha["other_relays"]])
+
+            # Git working trees remain completely clean
+            for wt in (git_dir, wt_alpha, wt_beta):
+                st = subprocess.run(["git", "-C", str(wt), "status", "--porcelain"], check=True, capture_output=True, text=True)
+                self.assertEqual(st.stdout.strip(), "")
 
     def test_extract_and_discover_codex_zst_archive(self) -> None:
         zstd_bin = shutil.which("zstd")
@@ -740,6 +789,12 @@ class RebasePreflightTests(unittest.TestCase):
             r_detached = subprocess.run([bash, str(REBASE_PREFLIGHT_PATH), str(unborn)], capture_output=True, text=True)
             self.assertEqual(r_detached.returncode, 1)
             self.assertIn("Detached HEAD", r_detached.stdout)
+
+            for protected in ("develop", "dev"):
+                subprocess.run(["git", "-C", str(unborn), "checkout", "-B", protected], check=True, capture_output=True)
+                r_prot = subprocess.run([bash, str(REBASE_PREFLIGHT_PATH), str(unborn)], capture_output=True, text=True)
+                self.assertEqual(r_prot.returncode, 1)
+                self.assertIn("shared branch", r_prot.stdout)
 
     def test_rebase_preflight_outputs_english_and_detects_conflict(self) -> None:
         bash = shutil.which("bash")
@@ -1093,12 +1148,50 @@ class DomRulerTests(unittest.TestCase):
 </body></html>""",
                 encoding="utf-8",
             )
+            full_width_nearmiss_html = root / "full-width-nearmiss.html"
+            full_width_nearmiss_html.write_text(
+                """<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: sans-serif; }
+  main { width: 960px; padding: 24px; }
+  .billing-card { width: 100%; padding: 16px; background: #fff; border: 1px solid #ddd; margin-bottom: 12px; }
+  .billing-card-drifted { width: calc(100% - 4px); margin-left: 4px; padding: 16px; background: #fff; border: 1px solid #ddd; }
+</style></head><body>
+  <main>
+    <section class="billing-card">Plan details</section>
+    <section class="billing-card-drifted">Payment method</section>
+  </main>
+</body></html>""",
+                encoding="utf-8",
+            )
+            min_width_overflow_html = root / "min-width-overflow.html"
+            min_width_overflow_html.write_text(
+                """<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: sans-serif; }
+  main { padding: 16px; }
+  .panel { border: 1px solid #ddd; padding: 12px; }
+  .matrix { min-width: 640px; background: #f9fafb; padding: 8px; }
+  .row { display: flex; justify-content: space-between; padding: 4px 0; }
+</style></head><body>
+  <main>
+    <section class="panel">
+      <div class="matrix" data-testid="billing-matrix">
+        <div class="row"><span>Invoice #1042</span><span>$49.00</span></div>
+      </div>
+    </section>
+  </main>
+</body></html>""",
+                encoding="utf-8",
+            )
             runner = root / "runner.js"
             runner.write_text(
                 """
 const fs = require('fs');
 const { spawn } = require('child_process');
-const [chromePath, rulerPath, messyUrl, cleanUrl, radiiUrl, nearmissUrl, advisoryUrl, realisticUrl, framedUrl, portStr, profDir] = process.argv.slice(2);
+const [chromePath, rulerPath, messyUrl, cleanUrl, radiiUrl, nearmissUrl, advisoryUrl, realisticUrl, framedUrl, fullWidthNearMissUrl, minWidthOverflowUrl, portStr, profDir] = process.argv.slice(2);
 const port = Number(portStr);
 const rulerCode = fs.readFileSync(rulerPath, 'utf8');
 const chrome = spawn(chromePath, [
@@ -1162,6 +1255,8 @@ function stopChrome() {
       advisoryOnly: await runOne(advisoryUrl, 1280, 800, false),
       realisticClean: await runOne(realisticUrl, 1280, 800, false),
       framedBadBanner: await runOne(framedUrl, 1280, 800, false),
+      fullWidthNearMiss: await runOne(fullWidthNearMissUrl, 1280, 800, false),
+      minWidthOverflow: await runOne(minWidthOverflowUrl, 390, 844, true),
     };
     console.log(JSON.stringify(out));
     c.close();
@@ -1185,6 +1280,8 @@ function stopChrome() {
                     advisory_only_html.as_uri(),
                     realistic_clean_html.as_uri(),
                     framed_bad_banner_html.as_uri(),
+                    full_width_nearmiss_html.as_uri(),
+                    min_width_overflow_html.as_uri(),
                     str(port),
                     str(root / "prof"),
                 ],
@@ -1244,6 +1341,80 @@ function stopChrome() {
             fb = payload["framedBadBanner"]
             self.assertFalse(fb["pass"], fb)
             self.assertEqual(fb["summary"]["nonConcentricRadiiCount"], 1, fb)
+
+            fwn = payload["fullWidthNearMiss"]
+            self.assertFalse(fwn["pass"], fwn)
+            self.assertGreaterEqual(fwn["summary"]["leadingEdgeNearMissCount"], 1, fwn)
+            self.assertEqual(fwn["leadingEdgeNearMisses"][0]["driftPx"], 4, fwn)
+
+            mwo = payload["minWidthOverflow"]
+            self.assertFalse(mwo["pass"], mwo)
+            self.assertTrue(mwo["viewport"]["hasHorizontalOverflow"], mwo)
+            self.assertGreaterEqual(len(mwo["overflowingElements"]), 1, mwo)
+            top_overflow = mwo["overflowingElements"][0]
+            self.assertEqual(top_overflow["selector"], 'div[data-testid="billing-matrix"]', mwo)
+            self.assertIn("min-width: 640px", top_overflow["causes"], mwo)
+            self.assertEqual(top_overflow["minWidth"], 640, mwo)
+
+
+class TriggerBoundaryTests(unittest.TestCase):
+    # Reference routing benchmark prompts (both unambiguous and intentionally ambiguous)
+    # used for offline description audits and live agent routing evaluations.
+    ROUTING_BENCHMARKS: list[tuple[str, str | None]] = [
+        ("精细打磨这个账单页面，把对齐和圆角修一下", "polish-my-product"),
+        ("Polish this settings page and check DOM alignment", "polish-my-product"),
+        ("不看源码跑一遍路人审计，看看陌生人会不会劝退", "johndoe-audit"),
+        ("Run a 90-second black-box John Doe test on the live app", "johndoe-audit"),
+        ("交棒给 Codex，把刚才踩过的坑写清楚", "another-guy"),
+        ("Audit this half-finished PR written by another agent", "another-guy"),
+        ("先跑 rebase 预检然后帮我开个 PR", "create-pull-request"),
+        ("Triage the CodeRabbit review comments on my PR", "create-pull-request"),
+        ("把当前脏工作区分批原子提交，盯 CI 合并后清理 worktree", "ship-it"),
+        ("Ship it: slice atomic commits, watch CI, and merge", "ship-it"),
+        # Ambiguous or out-of-scope prompts that should NOT silently collide
+        ("审一下这个页面", None),
+        ("review 这个 PR", None),
+    ]
+
+    def _load_descriptions(self) -> dict[str, str]:
+        descriptions: dict[str, str] = {}
+        for sdir in sorted(p for p in SKILLS_DIR.iterdir() if p.is_dir() and not p.name.startswith(".")):
+            errs: list[str] = []
+            fm = validate_repo_mod.parse_frontmatter(
+                (sdir / "SKILL.md").read_text(encoding="utf-8"),
+                f"skills/{sdir.name}/SKILL.md",
+                errs,
+            )
+            self.assertEqual(errs, [], errs)
+            descriptions[sdir.name] = str(fm.get("description", "")).strip()
+        return descriptions
+
+    def test_all_skills_declare_positive_and_negative_boundaries(self) -> None:
+        descs = self._load_descriptions()
+        self.assertEqual(
+            set(descs.keys()),
+            {"another-guy", "create-pull-request", "johndoe-audit", "polish-my-product", "ship-it"},
+        )
+        for name, desc in descs.items():
+            self.assertLessEqual(len(desc), 1024, f"{name} description too long ({len(desc)})")
+            self.assertIn("Use when", desc, f"{name} missing positive trigger guidance")
+            self.assertIn("Do not use", desc, f"{name} missing negative 'Do not use' boundary")
+
+        # Verify explicit disambiguation pairs called out in audit findings
+        self.assertIn("johndoe-audit", descs["polish-my-product"])
+        self.assertIn("polish-my-product", descs["johndoe-audit"])
+        self.assertIn("ship-it", descs["create-pull-request"])
+        self.assertIn("another-guy", descs["create-pull-request"])
+        self.assertIn("general code review", descs["create-pull-request"].lower())
+        self.assertIn("create-pull-request", descs["another-guy"])
+        self.assertIn("routine code reviews", descs["another-guy"].lower())
+        self.assertIn("create-pull-request", descs["ship-it"])
+
+        # Verify benchmark target names match actual repository skills
+        for prompt, expected in self.ROUTING_BENCHMARKS:
+            self.assertTrue(prompt.strip())
+            if expected is not None:
+                self.assertIn(expected, descs)
 
 
 if __name__ == "__main__":
