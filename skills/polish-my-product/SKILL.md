@@ -4,9 +4,11 @@ description: >-
   Audit and polish real production web and app interfaces with ruler-level
   geometric and optical alignment, plain human product copy, complete UI state
   machines, calm micro-interactions, and browser-measured DOM verification.
-  Use when polishing, redesigning, or auditing production UI/UX ("去AI味",
-  "AI Slop", "精细打磨", "UI重构", "尺子对齐", "光学对齐", "组件一致性",
-  "文案优化", "polish my product").
+  Use when polishing, redesigning, or auditing visual UI/UX craft and fixing
+  layout, spacing, copy, or component styling ("去AI味", "AI Slop", "精细打磨",
+  "UI重构", "尺子对齐", "光学对齐", "组件一致性", "文案优化", "polish my product").
+  Do not use for a zero-code, first-time stranger black-box product experience
+  test without inspecting source code (use johndoe-audit instead).
 license: MIT
 compatibility: >-
   Works in any Agent Skills harness; the bundled DOM ruler script runs in Playwright, Chrome DevTools, Puppeteer, or browser console.
