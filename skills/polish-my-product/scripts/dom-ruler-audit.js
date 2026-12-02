@@ -159,14 +159,24 @@
       const xs = iconPoints.map((p) => p.centerX);
       const minX = Math.min(...xs);
       const maxX = Math.max(...xs);
-      const delta = Math.round((maxX - minX) * 10) / 10;
-      if (delta > 1.0 && delta <= 24.0) {
+      // Flag accidental 1px..12px axis drift while allowing intentional >= 12px tree indentation rails.
+      const sortedXs = [...xs].sort((a, b) => a - b);
+      let driftPx = 0;
+      for (let i = 0; i < sortedXs.length; i++) {
+        for (let j = i + 1; j < sortedXs.length; j++) {
+          const gap = Math.round((sortedXs[j] - sortedXs[i]) * 10) / 10;
+          if (gap > 1.0 && gap < 12.0 && gap > driftPx) {
+            driftPx = gap;
+          }
+        }
+      }
+      if (driftPx > 1.0) {
         verticalIconAxes.push({
           container: selectorOf(host === container ? container : host),
           itemCount: iconPoints.length,
           minCenterX: minX,
           maxCenterX: maxX,
-          deltaPx: delta,
+          deltaPx: driftPx,
           sampleItems: iconPoints.slice(0, 6),
         });
       }
@@ -197,6 +207,15 @@
     return hasVisibleSurface(el);
   }
 
+  function isHorizontallyCentered(el, rect) {
+    const parent = el.parentElement;
+    if (!parent) return false;
+    const pr = parent.getBoundingClientRect();
+    const leftGap = rect.left - pr.left;
+    const rightGap = pr.right - rect.right;
+    return leftGap > 16 && rightGap > 16 && Math.abs(leftGap - rightGap) <= 2.5;
+  }
+
   const rootZone = document.querySelector("main") || document.body;
   const edgeMap = new Map();
   const blockCandidates = new Set(
@@ -211,62 +230,127 @@
     }
     const r = el.getBoundingClientRect();
     if (r.width < 120 || r.height < 20) continue;
+    if (isHorizontallyCentered(el, r)) continue;
     const edge = Math.round(r.left * 10) / 10;
     if (!edgeMap.has(edge)) edgeMap.set(edge, []);
-    edgeMap.get(edge).push(el);
+    edgeMap.get(edge).push({ el, rect: r });
   }
   const sortedEdges = Array.from(edgeMap.keys()).sort((a, b) => a - b);
+  const proximityLimit = Math.max(vh, 720);
   const leadingEdgeNearMisses = [];
   for (let i = 0; i < sortedEdges.length - 1; i++) {
     const a = sortedEdges[i];
     const b = sortedEdges[i + 1];
     const diff = Math.round((b - a) * 10) / 10;
     if (diff >= 1.0 && diff <= 6.0) {
-      const elsA = edgeMap.get(a);
-      const elsB = edgeMap.get(b);
-      // Skip pairs where every element on edge B is intentionally inset inside an element on edge A.
-      const purelyNested = elsB.every((child) => elsA.some((parent) => parent.contains(child)));
-      if (purelyNested) continue;
+      const itemsA = edgeMap.get(a);
+      const itemsB = edgeMap.get(b);
+      const relatedA = [];
+      const relatedB = [];
+      for (const ia of itemsA) {
+        for (const ib of itemsB) {
+          if (ia.el.contains(ib.el) || ib.el.contains(ia.el)) continue;
+          const vDist = Math.max(0, Math.max(ia.rect.top - ib.rect.bottom, ib.rect.top - ia.rect.bottom));
+          if (vDist <= proximityLimit) {
+            if (!relatedA.includes(ia.el)) relatedA.push(ia.el);
+            if (!relatedB.includes(ib.el)) relatedB.push(ib.el);
+          }
+        }
+      }
+      if (relatedA.length === 0 || relatedB.length === 0) continue;
       leadingEdgeNearMisses.push({
         edgeA: a,
         edgeB: b,
         driftPx: diff,
-        samplesA: elsA.slice(0, 3).map(selectorOf),
-        samplesB: elsB.slice(0, 3).map(selectorOf),
+        samplesA: relatedA.slice(0, 3).map(selectorOf),
+        samplesB: relatedB.slice(0, 3).map(selectorOf),
       });
     }
   }
 
   // 4. Non-concentric nested border radii (outerRadius != innerRadius + padding + border within 3px)
-  // Only compare elements that both render a visible surface so borderless/transparent children (e.g. `pre > code`) are not flagged.
+  // Only compare visible surfaces where the child frames at least one corner at symmetric inset padding,
+  // clamping pill/circle radii and skipping standalone pill badges or small leaf controls inside rectangular cards.
+  function cornerRadiusInfo(rawCss, rect) {
+    const halfMin = Math.min(rect.width, rect.height) / 2;
+    if (!rawCss) return { effective: 0, isPillOrCircle: false };
+    const token = String(rawCss).trim().split(/\s+/)[0] || "0";
+    const raw = token.endsWith("%")
+      ? ((parseFloat(token) || 0) / 100) * Math.min(rect.width, rect.height)
+      : parseFloat(token) || 0;
+    return {
+      effective: Math.round(Math.min(raw, halfMin) * 10) / 10,
+      isPillOrCircle: halfMin > 0 && raw >= halfMin - 0.5,
+    };
+  }
+
+  const CORNER_SPECS = [
+    { prop: "borderTopLeftRadius", padX: "paddingLeft", padY: "paddingTop", bX: "borderLeftWidth", bY: "borderTopWidth", dx: (pr, cr) => cr.left - pr.left, dy: (pr, cr) => cr.top - pr.top },
+    { prop: "borderTopRightRadius", padX: "paddingRight", padY: "paddingTop", bX: "borderRightWidth", bY: "borderTopWidth", dx: (pr, cr) => pr.right - cr.right, dy: (pr, cr) => cr.top - pr.top },
+    { prop: "borderBottomRightRadius", padX: "paddingRight", padY: "paddingBottom", bX: "borderRightWidth", bY: "borderBottomWidth", dx: (pr, cr) => pr.right - cr.right, dy: (pr, cr) => pr.bottom - cr.bottom },
+    { prop: "borderBottomLeftRadius", padX: "paddingLeft", padY: "paddingBottom", bX: "borderLeftWidth", bY: "borderBottomWidth", dx: (pr, cr) => cr.left - pr.left, dy: (pr, cr) => pr.bottom - cr.bottom },
+  ];
+
   const nonConcentricRadii = [];
   for (const parent of document.querySelectorAll("body *")) {
     if (!isVisible(parent) || !hasVisibleSurface(parent)) continue;
     const ps = window.getComputedStyle(parent);
-    const outerR = parseFloat(ps.borderTopLeftRadius) || 0;
-    const pad = Math.min(
-      parseFloat(ps.paddingTop) || 0,
-      parseFloat(ps.paddingLeft) || 0,
-      parseFloat(ps.paddingRight) || 0,
-      parseFloat(ps.paddingBottom) || 0
-    );
-    const borderW = parseFloat(ps.borderTopWidth) || 0;
-    if (outerR < 6 || pad < 4 || pad > 24) continue;
+    const pr = parent.getBoundingClientRect();
+    const padL = parseFloat(ps.paddingLeft) || 0;
+    const padR = parseFloat(ps.paddingRight) || 0;
+    const padT = parseFloat(ps.paddingTop) || 0;
+    const padB = parseFloat(ps.paddingBottom) || 0;
+    const bL = parseFloat(ps.borderLeftWidth) || 0;
+    const bR = parseFloat(ps.borderRightWidth) || 0;
+    const bT = parseFloat(ps.borderTopWidth) || 0;
+    const bB = parseFloat(ps.borderBottomWidth) || 0;
+    const contentW = pr.width - bL - bR - padL - padR;
+    const contentH = pr.height - bT - bB - padT - padB;
+    if (contentW <= 0 || contentH <= 0) continue;
+
     for (const child of parent.children) {
       if (!isVisible(child) || !hasVisibleSurface(child)) continue;
       const cs = window.getComputedStyle(child);
-      const innerR = parseFloat(cs.borderTopLeftRadius) || 0;
-      if (innerR < 4) continue;
-      const expectedOuter = Math.round((innerR + pad + borderW) * 10) / 10;
-      if (Math.abs(outerR - expectedOuter) > 3.0) {
-        nonConcentricRadii.push({
-          parent: selectorOf(parent),
-          child: selectorOf(child),
-          outerR,
-          innerR,
-          pad,
-          expectedOuterR: expectedOuter,
-        });
+      const cr = child.getBoundingClientRect();
+
+      const hugged = [];
+      for (const spec of CORNER_SPECS) {
+        const px = parseFloat(ps[spec.padX]) || 0;
+        const py = parseFloat(ps[spec.padY]) || 0;
+        const bx = parseFloat(ps[spec.bX]) || 0;
+        const by = parseFloat(ps[spec.bY]) || 0;
+        if (Math.min(px, py) < 4 || Math.max(px, py) > 24 || Math.abs(px - py) > 4) continue;
+        if (Math.abs(spec.dx(pr, cr) - (px + bx)) <= 2.5 && Math.abs(spec.dy(pr, cr) - (py + by)) <= 2.5) {
+          hugged.push({ spec, pad: Math.min(px, py), borderW: Math.min(bx, by) });
+        }
+      }
+      // Require the child to frame a full side (>= 2 corners) or a major quadrant (>= 45% of both axes).
+      const isFramedSurface =
+        hugged.length >= 2 ||
+        (hugged.length === 1 && cr.width >= contentW * 0.45 && cr.height >= contentH * 0.45);
+      if (!isFramedSurface) continue;
+
+      let mismatch = null;
+      for (const h of hugged) {
+        const outerInfo = cornerRadiusInfo(ps[h.spec.prop], pr);
+        const innerInfo = cornerRadiusInfo(cs[h.spec.prop], cr);
+        if (outerInfo.effective < 6 || innerInfo.effective < 4) continue;
+        if (innerInfo.isPillOrCircle && !outerInfo.isPillOrCircle) continue;
+        const expectedOuter = Math.round((innerInfo.effective + h.pad + h.borderW) * 10) / 10;
+        if (Math.abs(outerInfo.effective - expectedOuter) > 3.0) {
+          mismatch = {
+            parent: selectorOf(parent),
+            child: selectorOf(child),
+            outerR: outerInfo.effective,
+            innerR: innerInfo.effective,
+            pad: h.pad,
+            expectedOuterR: expectedOuter,
+          };
+          break;
+        }
+      }
+      if (mismatch) {
+        nonConcentricRadii.push(mismatch);
         break;
       }
     }
