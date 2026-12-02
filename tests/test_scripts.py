@@ -161,27 +161,62 @@ class PrPublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pr_publish.merge_pr_body(broken, "Should not overwrite")
 
-    def test_parse_remote_url_github_and_ghe_only(self) -> None:
+        reversed_markers = "<!-- user-pr-body:end -->\nOld\n<!-- user-pr-body:start -->"
+        with self.assertRaises(ValueError):
+            pr_publish.merge_pr_body(reversed_markers, "Should not overwrite")
+
+    def test_parse_remote_url_github_ghe_and_ssh_alias(self) -> None:
         clean_env = {k: v for k, v in os.environ.items() if k != "GH_HOST"}
         with mock.patch.dict(os.environ, clean_env, clear=True):
-            self.assertEqual(pr_publish.parse_remote_url("git@github.com:org/repo.git")["platform"], "github")
-            self.assertEqual(
-                pr_publish.parse_remote_url(
-                    "https://ghe.internal.example/org/repo.git", hostname_override="ghe.internal.example"
-                )["host"],
-                "ghe.internal.example",
-            )
-            with self.assertRaises(ValueError):
-                pr_publish.parse_remote_url("git@gitlab.com:org/repo.git")
-            with self.assertRaises(ValueError):
-                pr_publish.parse_remote_url("https://bitbucket.org/org/repo.git")
-            with self.assertRaises(ValueError):
-                pr_publish.parse_remote_url("https://selfhosted.example.com/org/repo.git")
+            with mock.patch.object(pr_publish, "_resolve_ssh_hostname", side_effect=lambda h: "github.com" if h == "github-work" else h):
+                self.assertEqual(pr_publish.parse_remote_url("git@github.com:org/repo.git")["platform"], "github")
+                aliased = pr_publish.parse_remote_url("git@github-work:org/repo.git")
+                self.assertEqual(aliased["platform"], "github")
+                self.assertEqual(aliased["host"], "github.com")
+                self.assertEqual((aliased["owner"], aliased["repo"]), ("org", "repo"))
+                self.assertEqual(
+                    pr_publish.parse_remote_url(
+                        "https://ghe.internal.example/org/repo.git", hostname_override="ghe.internal.example"
+                    )["host"],
+                    "ghe.internal.example",
+                )
+                with self.assertRaises(ValueError):
+                    pr_publish.parse_remote_url("git@gitlab.com:org/repo.git")
+                with self.assertRaises(ValueError):
+                    pr_publish.parse_remote_url("https://bitbucket.org/org/repo.git")
+                with self.assertRaises(ValueError):
+                    pr_publish.parse_remote_url("https://selfhosted.example.com/org/repo.git")
 
         with mock.patch.dict(os.environ, {**clean_env, "GH_HOST": "ghe.corp.example"}, clear=True):
             parsed = pr_publish.parse_remote_url("git@ghe.corp.example:team/app.git")
             self.assertEqual(parsed["platform"], "github")
             self.assertEqual(parsed["host"], "ghe.corp.example")
+
+    def test_publish_github_passes_explicit_repo_flag(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_run_gh(args: list[str], repo_dir: str, host: str = "") -> subprocess.CompletedProcess[str]:
+            calls.append(args)
+            if args[:2] == ["auth", "status"]:
+                return subprocess.CompletedProcess(args, 0, stdout="ok", stderr="")
+            if args[:2] == ["pr", "view"]:
+                return subprocess.CompletedProcess(args, 1, stdout="", stderr="no pull requests found for branch")
+            if args[:2] == ["pr", "create"]:
+                return subprocess.CompletedProcess(args, 0, stdout="https://github.com/upstream-org/app/pull/42\n", stderr="")
+            raise AssertionError(f"Unexpected gh args: {args}")
+
+        info = {"platform": "github", "host": "github.com", "owner": "upstream-org", "repo": "app", "scheme": ""}
+        with mock.patch.object(pr_publish, "run_gh", side_effect=fake_run_gh):
+            res = pr_publish.publish_github(
+                ".", info, "main", "feat/demo", "feat: demo", "Body text", draft=False, dry_run=False, check_only=False
+            )
+        self.assertEqual(res["action"], "created")
+        view_call = next(c for c in calls if c[:2] == ["pr", "view"])
+        create_call = next(c for c in calls if c[:2] == ["pr", "create"])
+        self.assertIn("-R", view_call)
+        self.assertIn("upstream-org/app", view_call)
+        self.assertIn("-R", create_call)
+        self.assertIn("upstream-org/app", create_call)
 
 
 class AnotherGuySessionTests(unittest.TestCase):
@@ -286,6 +321,9 @@ class AnotherGuySessionTests(unittest.TestCase):
                 "docker run -u 1000:1000 alpine && curl -u svc:svcpass https://api.example.com",
                 "curl -s https://example.com && docker run -u 1000:1000 alpine",
                 "Run: curl -u proseuser:prosepass https://api.example.com and docker run -u 1000:1000 alpine",
+                "/usr/bin/curl -u pathuser:pathpass https://api.example.com",
+                r"C:\Windows\System32\curl.exe -u winuser:winpass https://api.example.com",
+                "See https://example.com/curl -u 1000:1000 for docs",
             ]
         )
         clean, engine = read_session.redact_secrets_with_meta(raw, use_gitleaks=False)
@@ -301,6 +339,8 @@ class AnotherGuySessionTests(unittest.TestCase):
             "mdpass",
             "svcpass",
             "prosepass",
+            "pathpass",
+            "winpass",
         ):
             self.assertNotIn(leaked, clean, f"Failed to redact {leaked} in:\n{clean}")
         self.assertIn("curl -u admin:[REDACTED] https://api.example.com", clean)
@@ -314,6 +354,9 @@ class AnotherGuySessionTests(unittest.TestCase):
         self.assertIn("docker run -u 1000:1000 alpine && curl -u svc:[REDACTED]", clean)
         self.assertIn("curl -s https://example.com && docker run -u 1000:1000 alpine", clean)
         self.assertIn("Run: curl -u proseuser:[REDACTED] https://api.example.com and docker run -u 1000:1000 alpine", clean)
+        self.assertIn("/usr/bin/curl -u pathuser:[REDACTED] https://api.example.com", clean)
+        self.assertIn(r"C:\Windows\System32\curl.exe -u winuser:[REDACTED] https://api.example.com", clean)
+        self.assertIn("See https://example.com/curl -u 1000:1000 for docs", clean)
 
     def test_optional_gitleaks_layer_and_honest_digest_header(self) -> None:
         custom_secret = "vendor_custom_opaque_9988776655"
@@ -386,8 +429,109 @@ class AnotherGuySessionTests(unittest.TestCase):
                     self.assertEqual(found_b, [])
                     with self.assertRaises(FileNotFoundError):
                         read_session.resolve_target_session("claude", "", ".")
+
+                # A session started in a parent directory (e.g. $HOME) MUST NOT leak into a child project,
+                # while a session at a Git repo root SHOULD match a subdirectory inside the same Git repo.
+                sess_parent = sess_dir / "sess-parent.jsonl"
+                sess_parent.write_text(
+                    json.dumps(
+                        {
+                            "type": "user",
+                            "sessionId": "claude-parent",
+                            "cwd": str(home),
+                            "message": {"role": "user", "content": "Unrelated home session"},
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                git_repo = home / "git-repo"
+                pkg_web = git_repo / "packages" / "web"
+                pkg_api = git_repo / "packages" / "api"
+                pkg_web.mkdir(parents=True)
+                pkg_api.mkdir(parents=True)
+                subprocess.run(["git", "-C", str(git_repo), "init"], check=True, capture_output=True)
+                sess_repo = sess_dir / "sess-repo.jsonl"
+                sess_repo.write_text(
+                    json.dumps(
+                        {
+                            "type": "user",
+                            "sessionId": "claude-repo-root",
+                            "cwd": str(git_repo),
+                            "message": {"role": "user", "content": "Repo root session"},
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                sess_api = sess_dir / "sess-api.jsonl"
+                sess_api.write_text(
+                    json.dumps(
+                        {
+                            "type": "user",
+                            "sessionId": "claude-pkg-api",
+                            "cwd": str(pkg_api),
+                            "message": {"role": "user", "content": "API package session"},
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+                with mock.patch.object(Path, "home", return_value=home):
+                    self.assertEqual(read_session.discover_sessions(harness="claude", cwd_filter=str(proj_b), limit=5), [])
+                    web_matches = read_session.discover_sessions(harness="claude", cwd_filter=str(pkg_web), limit=5)
+                    self.assertEqual([m["id"] for m in web_matches], ["claude-repo-root"])
             finally:
                 os.chdir(prev_cwd)
+
+    def test_discover_sessions_scans_past_80_other_repo_sessions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            target_proj = home / "target-repo"
+            other_proj = home / "other-repo"
+            target_proj.mkdir()
+            other_proj.mkdir()
+
+            sess_dir = home / ".claude" / "projects" / "many"
+            sess_dir.mkdir(parents=True)
+
+            older = sess_dir / "target.jsonl"
+            older.write_text(
+                json.dumps(
+                    {
+                        "type": "user",
+                        "sessionId": "target-sess",
+                        "cwd": str(target_proj),
+                        "message": {"role": "user", "content": "Resume target repo"},
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            os.utime(older, (1_700_000_000, 1_700_000_000))
+
+            for idx in range(95):
+                p = sess_dir / f"other-{idx:03d}.jsonl"
+                p.write_text(
+                    json.dumps(
+                        {
+                            "type": "user",
+                            "sessionId": f"other-{idx}",
+                            "cwd": str(other_proj),
+                            "message": {"role": "user", "content": f"Other work {idx}"},
+                        }
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                ts = 1_700_000_100 + idx
+                os.utime(p, (ts, ts))
+
+            with mock.patch.object(Path, "home", return_value=home):
+                kind, path = read_session.resolve_target_session("claude", "", str(target_proj))
+            self.assertEqual(kind, "claude")
+            self.assertEqual(path, older)
 
     def test_extract_claude_synthetic(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -649,6 +793,51 @@ class RebasePreflightTests(unittest.TestCase):
             ).stdout.strip()
             self.assertEqual(feat_head, after_head)
 
+    def test_rebase_preflight_handles_non_ascii_conflict_paths(self) -> None:
+        bash = shutil.which("bash")
+        if not bash or sys.platform == "win32":
+            self.skipTest("POSIX bash test skipped on Windows")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            origin = root / "origin.git"
+            work = root / "work"
+            subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+            subprocess.run(["git", "clone", str(origin), str(work)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(work), "config", "user.name", "Test Dev"], check=True)
+            subprocess.run(["git", "-C", str(work), "config", "user.email", "dev@example.com"], check=True)
+            subprocess.run(["git", "-C", str(work), "checkout", "-b", "main"], check=True, capture_output=True)
+
+            doc = work / "文档" / "说明.md"
+            doc.parent.mkdir(parents=True)
+            doc.write_text("初始内容\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(work), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(work), "commit", "-m", "chore: init unicode doc"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(work), "push", "-u", "origin", "main"], check=True, capture_output=True)
+
+            subprocess.run(["git", "-C", str(work), "checkout", "-b", "feat/zh-doc"], check=True, capture_output=True)
+            doc.write_text("分支修改\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(work), "commit", "-am", "feat: update zh doc"], check=True, capture_output=True)
+
+            subprocess.run(["git", "-C", str(work), "checkout", "main"], check=True, capture_output=True)
+            doc.write_text("主分支修改\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(work), "commit", "-am", "fix: main zh doc"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(work), "push", "origin", "main"], check=True, capture_output=True)
+
+            subprocess.run(["git", "-C", str(work), "checkout", "feat/zh-doc"], check=True, capture_output=True)
+            res = subprocess.run(
+                [bash, str(REBASE_PREFLIGHT_PATH), str(work), "origin", "origin/main"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+            self.assertIn("- 文档/说明.md", res.stdout)
+            self.assertIn("Conflict type: UU (both modified)", res.stdout)
+            self.assertIn("feat: update zh doc", res.stdout)
+            self.assertIn("fix: main zh doc", res.stdout)
+
 
 class RepoValidatorTests(unittest.TestCase):
     def test_real_repo_passes_validation(self) -> None:
@@ -680,17 +869,34 @@ class RepoValidatorTests(unittest.TestCase):
                 readme.read_text(encoding="utf-8") + f"\n/Users/realdeveloper/secret\n{sample_aws}\n",
                 encoding="utf-8",
             )
-            # Break Codex marketplace parity
+            # Break Codex marketplace parity, root plugin name, version parity, compatibility, and LF endings
             codex_plug = root / ".codex-plugin" / "plugin.json"
             data = json.loads(codex_plug.read_text(encoding="utf-8"))
             data["name"] = "mismatched-name"
+            data["version"] = "9.9.9"
             codex_plug.write_text(json.dumps(data), encoding="utf-8")
+
+            root_plug = root / "plugin.json"
+            rdata = json.loads(root_plug.read_text(encoding="utf-8"))
+            rdata["name"] = "wrong-root-name"
+            root_plug.write_text(json.dumps(rdata), encoding="utf-8")
+
+            ship_skill = root / "skills" / "ship-it" / "SKILL.md"
+            ship_text = "\n".join(
+                ln for ln in ship_skill.read_text(encoding="utf-8").splitlines()
+                if not ln.startswith("compatibility:") and "Requires git and your project" not in ln
+            )
+            ship_skill.write_bytes((ship_text + "\r\n").encode("utf-8"))
 
             errs = validate_repo_mod.validate_repo(root)
             joined = "\n".join(errs)
             self.assertIn("hardcoded OS user home path", joined)
             self.assertIn("unredacted AWS access key literal", joined)
-            self.assertIn("Plugin name mismatch", joined)
+            self.assertIn("Plugin name mismatch: .claude-plugin/plugin.json", joined)
+            self.assertIn("Plugin name mismatch: plugin.json", joined)
+            self.assertIn("Version mismatch across manifests and skills", joined)
+            self.assertIn("missing frontmatter 'compatibility'", joined)
+            self.assertIn("skills/ship-it/SKILL.md: contains CRLF; expected LF.", joined)
 
 
 def _find_chrome_binary() -> str | None:
@@ -831,21 +1037,78 @@ class DomRulerTests(unittest.TestCase):
 </body></html>""",
                 encoding="utf-8",
             )
+            realistic_clean_html = root / "realistic-clean.html"
+            realistic_clean_html.write_text(
+                """<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; display: flex; background: #f8fafc; }
+  aside { width: 220px; padding: 16px; background: #fff; }
+  aside ul { list-style: none; margin: 0; padding: 0; }
+  aside li { display: flex; align-items: center; gap: 8px; padding: 6px 8px; }
+  aside li.child { padding-left: 24px; }
+  aside svg { width: 16px; height: 16px; flex-shrink: 0; }
+  main { flex: 1; max-width: 960px; margin: 0 auto; padding: 32px; }
+  .hero { text-align: center; margin-bottom: 32px; }
+  h1 { display: inline-block; margin: 0 auto; font-size: 36px; width: 414px; }
+  .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 16px; }
+  .badge { display: inline-block; background: #eff6ff; color: #1d4ed8; border-radius: 9999px; padding: 2px 10px; font-size: 12px; }
+  .cta { display: inline-block; margin-top: 12px; background: #0f172a; color: #fff; border-radius: 8px; padding: 8px 14px; border: 0; }
+</style></head>
+<body>
+  <aside><ul>
+    <li><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/></svg><span>Overview</span></li>
+    <li><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/></svg><span>Projects</span></li>
+    <li class="child"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/></svg><span>Web App</span></li>
+    <li class="child"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/></svg><span>API</span></li>
+  </ul></aside>
+  <main>
+    <div class="hero"><h1>Clean Production Page</h1></div>
+    <div class="grid">
+      <div class="card">
+        <span class="badge">Active</span>
+        <p>Standard card with pill badge and small CTA button.</p>
+        <button class="cta" type="button">Open</button>
+      </div>
+      <div class="card">
+        <span class="badge">Ready</span>
+        <p>Second aligned card.</p>
+        <button class="cta" type="button">Inspect</button>
+      </div>
+    </div>
+  </main>
+</body></html>""",
+                encoding="utf-8",
+            )
+            framed_bad_banner_html = root / "framed-bad-banner.html"
+            framed_bad_banner_html.write_text(
+                """<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  * { box-sizing: border-box; }
+  .card { width: 320px; padding: 12px; border: 1px solid #ddd; border-radius: 12px; background: #fff; }
+  .banner { width: 100%; height: 120px; border-radius: 12px; background: #dbeafe; margin-bottom: 12px; }
+</style></head><body>
+  <div class="card"><div class="banner">Framed media</div><p>Body text</p></div>
+</body></html>""",
+                encoding="utf-8",
+            )
             runner = root / "runner.js"
             runner.write_text(
                 """
 const fs = require('fs');
 const { spawn } = require('child_process');
-const [chromePath, rulerPath, messyUrl, cleanUrl, radiiUrl, nearmissUrl, advisoryUrl, portStr, profDir] = process.argv.slice(2);
+const [chromePath, rulerPath, messyUrl, cleanUrl, radiiUrl, nearmissUrl, advisoryUrl, realisticUrl, framedUrl, portStr, profDir] = process.argv.slice(2);
 const port = Number(portStr);
 const rulerCode = fs.readFileSync(rulerPath, 'utf8');
 const chrome = spawn(chromePath, [
-  '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profDir}`,
+  '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
+  `--remote-debugging-port=${port}`, `--user-data-dir=${profDir}`,
   '--no-first-run', '--no-default-browser-check', 'about:blank'
 ], { stdio: 'ignore' });
 
 async function waitCdp() {
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 100; i++) {
     try {
       const r = await fetch(`http://127.0.0.1:${port}/json/list`);
       if (r.ok) {
@@ -853,7 +1116,7 @@ async function waitCdp() {
         if (p) return p.webSocketDebuggerUrl;
       }
     } catch {}
-    await new Promise(r => setTimeout(r, 150));
+    await new Promise(r => setTimeout(r, 200));
   }
   throw new Error('Chrome CDP did not start');
 }
@@ -869,6 +1132,14 @@ function clientOf(wsUrl) {
     });
     ws.onerror = rej;
     ws.onmessage = e => { const d = JSON.parse(e.data); if (d.id && m.has(d.id)) { const { a, b } = m.get(d.id); m.delete(d.id); d.error ? b(d.error) : a(d.result); } };
+  });
+}
+function stopChrome() {
+  return new Promise(resolve => {
+    if (chrome.exitCode !== null) return resolve();
+    const timer = setTimeout(() => { try { chrome.kill('SIGKILL'); } catch {} resolve(); }, 3000);
+    chrome.once('exit', () => { clearTimeout(timer); resolve(); });
+    try { chrome.kill('SIGTERM'); } catch { clearTimeout(timer); resolve(); }
   });
 }
 (async () => {
@@ -889,11 +1160,13 @@ function clientOf(wsUrl) {
       radiiOnly: await runOne(radiiUrl, 1280, 800, false),
       nearmissOnly: await runOne(nearmissUrl, 1280, 800, false),
       advisoryOnly: await runOne(advisoryUrl, 1280, 800, false),
+      realisticClean: await runOne(realisticUrl, 1280, 800, false),
+      framedBadBanner: await runOne(framedUrl, 1280, 800, false),
     };
     console.log(JSON.stringify(out));
     c.close();
   } finally {
-    chrome.kill('SIGTERM');
+    await stopChrome();
   }
 })();
 """,
@@ -910,12 +1183,14 @@ function clientOf(wsUrl) {
                     radii_only_html.as_uri(),
                     nearmiss_only_html.as_uri(),
                     advisory_only_html.as_uri(),
+                    realistic_clean_html.as_uri(),
+                    framed_bad_banner_html.as_uri(),
                     str(port),
                     str(root / "prof"),
                 ],
                 capture_output=True,
                 text=True,
-                timeout=30,
+                timeout=45,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             payload = json.loads(proc.stdout)
@@ -958,6 +1233,17 @@ function clientOf(wsUrl) {
             self.assertEqual(ao["blockingFailureCount"], 0, ao)
             self.assertEqual(ao["advisoryWarningCount"], 1, ao)
             self.assertEqual(ao["summary"]["missingPlaceholderCount"], 1, ao)
+
+            rc = payload["realisticClean"]
+            self.assertTrue(rc["pass"], rc)
+            self.assertEqual(rc["blockingFailureCount"], 0, rc)
+            self.assertEqual(rc["summary"]["nonConcentricRadiiCount"], 0, rc)
+            self.assertEqual(rc["summary"]["leadingEdgeNearMissCount"], 0, rc)
+            self.assertEqual(rc["summary"]["verticalIconAxisMismatchCount"], 0, rc)
+
+            fb = payload["framedBadBanner"]
+            self.assertFalse(fb["pass"], fb)
+            self.assertEqual(fb["summary"]["nonConcentricRadiiCount"], 1, fb)
 
 
 if __name__ == "__main__":
