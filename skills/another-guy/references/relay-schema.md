@@ -1,10 +1,10 @@
 # Portable Relay Schema & Cross-Harness Reference
 
-Keep outbound `latest.md` packets under **150 lines**. Reference files, commits, and artifacts by path or ID — never paste huge diffs or secrets.
+Keep outbound branch relay packets (`.git/another-guy/branches/<branch-slug>-<hash>.md`, written via `read_session.py write-relay`) under **150 lines**. Reference files, commits, and artifacts by path or ID — never paste huge diffs or secrets.
 
 ---
 
-## 1. Relay Packet Template (`latest.md`)
+## 1. Relay Packet Template
 
 ```markdown
 # Another-Guy Relay Packet
@@ -34,15 +34,14 @@ Keep outbound `latest.md` packets under **150 lines**. Reference files, commits,
 
 ---
 
-## 2. Layered Best-Effort Secret Redaction
+## 2. Lightweight Best-Effort Secret Redaction (Mode B Fallback)
 
-`scripts/read_session.py` applies two layers before text enters context and labels the active engine in the digest header (`built-in` or `built-in + gitleaks`, best-effort — always review before sharing externally):
-- **Structural URI credentials**: Parses any RFC 3986 `scheme://[user]:password@host` URI with `urllib.parse.urlsplit` so passwords are masked across all protocols, including password-only Redis URIs (`redis://:pass@host`, `rediss://:pass@host`) and passwords containing `@`.
-- **Provider tokens (Gitleaks-aligned)**: AWS (`AKIA...`/`ASIA...`), Alibaba Cloud (`LTAI...`), Slack (`xox...`/`xapp-...`), Stripe (`sk_live_...`/`rk_live_...`/`whsec_...`), Google (`AIza...`), GitHub (`ghp_...`/`github_pat_...`), GitLab (`glpat-...`), Hugging Face (`hf_...`), npm, PyPI, SendGrid, Databricks, DigitalOcean, Supabase, Linear, PlanetScale, Postman, Shopify, Fly.io, OpenAI/Anthropic (`sk-...`), Telegram bot tokens, JWTs (`eyJ...`), and PEM/age private keys.
-- **Headers, assignments & entropy guard**: `Bearer` / `Basic` / `token`, `Cookie`, `X-API-Key` / `Private-Token`, quoted/unquoted `*_PASSWORD=` / `*_SECRET=` / `*_API_KEY=` / `*_TOKEN=` assignments, plus a Shannon-entropy guard on long sensitive-key values.
-- **Optional `gitleaks` second pass**: Automatically runs `gitleaks stdin` when `gitleaks` is available on `PATH`.
+Mode A (writing an explicit relay packet without reading raw logs) is the primary, safest path. When falling back to Mode B transcript extraction, `scripts/read_session.py` runs a compact two-layer best-effort pass and labels the active engine in the digest header (`built-in` or `built-in + gitleaks`):
+- **Structural URI credentials**: Parses RFC 3986 `scheme://[user]:password@host` URIs with `urllib.parse.urlsplit` (including password-only URIs like `redis://:pass@host` and passwords containing `@`).
+- **Common high-signal credentials**: PEM private key blocks, major provider token prefixes (AWS `AKIA`/`ASIA`, GitHub `ghp_`/`github_pat_`, OpenAI/Anthropic `sk-`, Stripe `sk_live_`/`rk_live_`, Slack `xox...`, Google `AIza`, JWT `eyJ...`), `Bearer`/`Basic`/Cookie/`X-API-Key` headers, and explicit quoted/unquoted `*_PASSWORD=` / `*_SECRET=` / `*_API_KEY=` / `*_TOKEN=` assignments.
+- **Optional `gitleaks` second pass**: Automatically runs `gitleaks stdin` when `gitleaks` is installed on `PATH` for broader vendor-specific coverage.
 
-Never copy raw secrets or `.env` values into `latest.md`.
+**Boundary**: Built-in redaction intentionally avoids fragile per-CLI shell parsers or natural-language password heuristics (such as ad-hoc CLI flags or prose passwords). Install `gitleaks` for strict scanning and always review extracted digests before sharing externally. Never copy raw secrets or `.env` values into relay packets.
 
 ---
 
