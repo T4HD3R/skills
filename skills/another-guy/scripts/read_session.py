@@ -304,6 +304,14 @@ def _redact_user_colon_pass(raw_val: str) -> str | None:
     return f"{quote}{user}:[REDACTED]{quote}{trailing}"
 
 
+def _is_curl_cmd(tok: str) -> bool:
+    cleaned = tok.strip("`\"'").lower()
+    if not cleaned or "://" in cleaned:
+        return False
+    exe = cleaned.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    return exe in {"curl", "curl.exe"}
+
+
 def _redact_curl_credentials(text: str) -> str:
     """Redact passwords passed to `curl` via `-u`/`--user`/`-U`/`--proxy-user` without touching other CLIs."""
     if "curl" not in text.lower():
@@ -317,7 +325,6 @@ def _redact_curl_credentials(text: str) -> str:
     while i < len(tokens):
         m = tokens[i]
         tok = m.group(0)
-        bare = tok.strip("`").lower()
 
         if tok in {"&&", "||", "|", "&", ";", "\n", "\r"}:
             in_curl = False
@@ -326,7 +333,7 @@ def _redact_curl_credentials(text: str) -> str:
             continue
 
         if not in_curl:
-            if bare == "curl":
+            if _is_curl_cmd(tok):
                 in_curl = True
                 expect_opt_arg = False
             i += 1
@@ -521,22 +528,53 @@ def resolve_cwd_input(raw: str) -> str:
     return cleaned
 
 
-def paths_match(candidate: str, target_norm: str) -> bool:
+def _resolve_git_scope_root(path_str: str) -> str:
+    """Return normalized Git worktree root if path_str is inside a Git repo, else empty string."""
+    if not path_str:
+        return ""
+    p = Path(path_str)
+    if p.is_file():
+        p = p.parent
+    if not p.is_dir():
+        return ""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(p), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=3,
+        )
+    except Exception:
+        return ""
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return ""
+    return normalize_path_str(resolve_cwd_input(proc.stdout.strip()))
+
+
+def _single_path_matches(cand_norm: str, target_norm: str, scope_root_norm: str) -> bool:
+    if cand_norm == target_norm or cand_norm.startswith(target_norm + "/"):
+        return True
+    # Only match an ancestor session when it stays inside the same Git repo root
+    # (prevents sessions started in `$HOME` or a parent projects folder from leaking into child repos).
+    if scope_root_norm and target_norm.startswith(cand_norm + "/"):
+        return cand_norm == scope_root_norm or cand_norm.startswith(scope_root_norm + "/")
+    return False
+
+
+def paths_match(candidate: str, target_norm: str, scope_root_norm: str = "") -> bool:
     if not target_norm:
         return True
     if not candidate:
         return False
     cand_raw = normalize_path_str(candidate)
-    if cand_raw == target_norm or cand_raw.startswith(target_norm + "/") or target_norm.startswith(cand_raw + "/"):
+    if _single_path_matches(cand_raw, target_norm, scope_root_norm):
         return True
     # Also resolve existing symlinked paths (e.g., /var vs /private/var on macOS).
     resolved = resolve_cwd_input(candidate)
     cand_resolved = normalize_path_str(resolved)
-    return (
-        cand_resolved == target_norm
-        or cand_resolved.startswith(target_norm + "/")
-        or target_norm.startswith(cand_resolved + "/")
-    )
+    return _single_path_matches(cand_resolved, target_norm, scope_root_norm)
 
 
 def resolve_relay_path(repo_dir: str) -> dict[str, Any]:
@@ -603,7 +641,7 @@ def _parse_claude_meta(path: Path) -> dict[str, Any]:
     try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
             for idx, line in enumerate(fh):
-                if idx > 80 and cwd and preview:
+                if (cwd and preview) or idx >= 200:
                     break
                 line = line.strip()
                 if not line:
@@ -642,7 +680,7 @@ def _parse_codex_meta(path: Path) -> dict[str, Any]:
     try:
         with _iter_jsonl_lines(path) as fh:
             for idx, line in enumerate(fh):
-                if idx > 120 and cwd and preview:
+                if (cwd and preview) or idx >= 200:
                     break
                 line = line.strip()
                 if not line:
@@ -719,12 +757,21 @@ def discover_sessions(harness: str = "auto", cwd_filter: str = "", limit: int = 
     candidates.sort(key=lambda x: x[0], reverse=True)
     resolved_cwd = resolve_cwd_input(cwd_filter) if cwd_filter else ""
     target_norm = normalize_path_str(resolved_cwd) if resolved_cwd else ""
+    scope_root_norm = _resolve_git_scope_root(resolved_cwd) if resolved_cwd else ""
     results: list[dict[str, Any]] = []
-    # Scan top recent candidates to avoid reading thousands of historical files.
-    for mtime, kind, p in candidates[: max(limit * 12, 80)]:
+    # Scan deeper when filtering by workspace so multi-repo users still find recent repo sessions,
+    # while bounding subprocess zstd probes when Python 3.14 stdlib zstd is unavailable.
+    scan_cap = max(limit * 100, 1000) if target_norm else max(limit * 12, 80)
+    zst_subproc_cap = 200
+    zst_subproc_used = 0
+    for mtime, kind, p in candidates[:scan_cap]:
+        if p.name.lower().endswith(".zst") and _stdlib_zstd is None:
+            if zst_subproc_used >= zst_subproc_cap:
+                continue
+            zst_subproc_used += 1
         meta = _parse_claude_meta(p) if kind == "claude" else _parse_codex_meta(p)
         meta["updated"] = datetime.fromtimestamp(mtime, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        if target_norm and not paths_match(meta.get("cwd", ""), target_norm):
+        if target_norm and not paths_match(meta.get("cwd", ""), target_norm, scope_root_norm=scope_root_norm):
             continue
         results.append(meta)
         if len(results) >= limit:
