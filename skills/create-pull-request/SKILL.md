@@ -17,7 +17,7 @@ compatibility: >-
   Requires git, Python 3.9+, bash (for rebase preflight), and gh CLI (GitHub / GitHub Enterprise).
 metadata:
   author: T4HD3R
-  version: "1.2.1"
+  version: "1.3.0"
 ---
 
 # Create Pull Request
