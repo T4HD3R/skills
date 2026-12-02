@@ -5,7 +5,10 @@ Thanks for helping improve these Agent Skills!
 ## Repository Layout
 
 ```text
-assets/               # Visual illustrations for READMEs
+assets/               # README illustrations and assets/demo/ recordings
+examples/quickstart/  # Sample inbox page used by the README quickstart
+dev/media/            # HTML/SVG sources and render scripts (not a skill package)
+CHANGELOG.md          # Lockstep version history
 skills/
   <skill-name>/
     SKILL.md          # Required frontmatter + concise workflow

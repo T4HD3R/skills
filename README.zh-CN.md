@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/hero-workflow.jpg" alt="AI 研发的最后一公里交付套件工作流" width="840">
+  <img src="./assets/hero-workflow.jpg" alt="最后一公里交付套件：五个技能，从初稿到干净合入" width="840">
 </p>
 
 # AI 研发的「最后一公里」交付套件
@@ -9,17 +9,15 @@
 [![skills.sh](https://skills.sh/b/T4HD3R/skills)](https://skills.sh/T4HD3R/skills)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
-AI 写前 80% 很快，真正卡住交付的往往是最后那 20%。这是我日常在用的一套 5 个 Skill，专门处理初稿写完之后的事：跨工具交接与重审、光学级 UI 打磨、陌生人视角的黑盒验收、安全发 PR，以及多 Worktree 下的原子合入。
+AI 写完初稿很快。真正拖住交付的，是初稿之后那一段：换一个 Agent 时不把 git 弄脏、按渲染出来的像素打磨界面、用陌生人 90 秒的耐心做验收、开 PR 时不覆盖评审机器人写上的内容、以及在脏工作区里合入时不把别人的文件卷进去。这 5 个 Skill 只做这件事。
 
-每个 Skill 都可以单独安装使用，遵循 [Agent Skills 开放规范](https://agentskills.io)，兼容 **Codex CLI**、**Claude Code**、**Cursor**、**OpenCode**、**Gemini CLI** 等主流客户端。
+它们遵循 [Agent Skills 开放规范](https://agentskills.io)。下面列出的是本仓库写明的安装方式，不是「每个客户端都已在这里实测过」的承诺。
 
 ---
 
-## 快速安装
+## 安装
 
-### 最省事的方式：让你的 Agent 直接帮你装
-
-不想记命令、也怕覆盖已有配置，把下面这段直接发给你的 Agent 即可：
+把下面这段发给你正在用的 Agent。它应选择对应客户端的安装方式，并且不动你已有的技能：
 
 ```text
 请帮我安装 https://github.com/T4HD3R/skills 中的 5 个技能（another-guy、polish-my-product、johndoe-audit、create-pull-request、ship-it）：
@@ -28,30 +26,14 @@ AI 写前 80% 很快，真正卡住交付的往往是最后那 20%。这是我�
 3. 安装后确认 5 个 SKILL.md 都能被正常读取，并告诉我每个技能怎么用自然语言触发。
 ```
 
-### Codex CLI
-
-```bash
-codex plugin marketplace add T4HD3R/skills
-codex plugin add t4hd3r@skills
-```
-
-### Claude Code
-
-```text
-/plugin marketplace add T4HD3R/skills
-/plugin install t4hd3r@skills
-```
-
-### 通用客户端（`npx skills`）
-
-适用于 Cursor、OpenCode、Gemini CLI 等客户端。默认加 `-g -y` 非交互安装全部 5 个技能到全局目录，避免污染当前业务仓库（如需交互勾选单个技能可省略 `-y`；仅在需要项目级 `.agents/skills/` 与 `skills-lock.json` 时省略 `-g`）：
-
-```bash
-npx skills add T4HD3R/skills -g -y
-```
+| 客户端 | 命令 | 本仓库实际提供的是什么 |
+| :--- | :--- | :--- |
+| Codex CLI | `codex plugin marketplace add T4HD3R/skills`，然后 `codex plugin add t4hd3r@skills` | Codex 插件集市插件 |
+| Claude Code | `/plugin marketplace add T4HD3R/skills`，然后 `/plugin install t4hd3r@skills` | Claude Code 插件市场插件 |
+| Cursor、OpenCode、Gemini CLI，以及其他能读 Agent Skills 的客户端 | `npx skills add T4HD3R/skills -g -y` | 同一套 5 个技能目录，通过 [skills CLI](https://github.com/vercel-labs/skills) 安装。想勾选单个技能就去掉 `-y`。只有需要项目级 `.agents/skills/` 时才去掉 `-g`。 |
 
 <details>
-<summary>手动克隆 / 离线安装</summary>
+<summary>手动克隆</summary>
 
 ```bash
 git clone https://github.com/T4HD3R/skills.git
@@ -59,80 +41,97 @@ mkdir -p ~/.agents/skills
 cp -R skills/skills/* ~/.agents/skills/
 ```
 
-*（如为 Claude Code 手动复制安装而非使用 `/plugin`，请将目标目录改为 `~/.claude/skills/`。）*
+Claude Code 若不用 `/plugin`，复制到 `~/.claude/skills/`。
 
 </details>
 
 ---
 
-## 这 5 个 Skill 分别做什么
+## 装完之后的两分钟
+
+示例是仓库里的一个小收件箱页面。`inbox-before.html` 是故意做坏的，`inbox-after.html` 是修好之后的同一页。
+
+1. **polish-my-product**（脚本：[`dom-ruler-audit.js`](./skills/polish-my-product/scripts/dom-ruler-audit.js)）。打开 [`examples/quickstart/inbox-before.html`](./examples/quickstart/inbox-before.html)，把视口设为 **390×844**，把脚本贴进浏览器控制台（或让 Agent 来跑）。这一页会得到 `pass: false`，三处阻断项是：
+   - `aside` 上图标中心轴偏了 **4px**（People 那个图标）
+   - 嵌套圆角外层 **12px**，应为 **25px**（内层 `12` + 内边距 `12` + 边框 `1`）
+   - 只有一个溢出元素，`min-width: 520px`，scrollWidth **625**，视口 **390**。被它拖出去的子元素不会再各报一条。
+   可以这样说：*「打磨 `examples/quickstart/inbox-before.html`。在 390px 下跑 DOM 尺子，修图标轴线、圆角和横向溢出。」* [`inbox-after.html`](./examples/quickstart/inbox-after.html) 在 390 和 1280 下都是 `pass: true`。
+2. **johndoe-audit**（没有脚本）。可以说：*「对 inbox-before.html 做一次路人审计。不要读 CSS。陌生人还会继续用这个收件箱吗？」*
+3. **another-guy**（脚本：[`read_session.py`](./skills/another-guy/scripts/read_session.py)）。可以说：*「交棒。把刚才的修复写成交接包，并给我看 git status。」* `write-relay` 写到 `.git/another-guy/branches/$BRANCH_SLUG-$HASH.md`，`git status` 保持干净。Mode B 还能读 Codex 的 `.jsonl.zst` 归档，这需要系统里有 `zstd`，或者使用 Python 3.14+。
+4. **create-pull-request**（脚本：[`rebase_preflight.sh`](./skills/create-pull-request/scripts/rebase_preflight.sh)、[`pr_check.py`](./skills/create-pull-request/scripts/pr_check.py)、[`pr_publish.py`](./skills/create-pull-request/scripts/pr_publish.py)）。可以说：*「先跑 rebase 预检，再开 PR。」* 有冲突时退出码是 2，当前分支不会被改动。
+5. **ship-it**（没有脚本）。可以说：*「收尾：拆成原子提交，盯 CI，合并，并清理 worktree。」* 它用的是 git 和你项目自己的检查；装了 `create-pull-request` 时，PR 那一步交给它。
+
+| Skill | 靠什么执行 |
+| :--- | :--- |
+| `another-guy` | `read_session.py` |
+| `polish-my-product` | `dom-ruler-audit.js` |
+| `johndoe-audit` | 只有流程，没有附带脚本 |
+| `create-pull-request` | `rebase_preflight.sh`、`pr_check.py`、`pr_publish.py` |
+| `ship-it` | 只有流程。git、你的工具链，PR 交给 `create-pull-request` |
+
+---
+
+## 演示
+
+下面这段是跑那三个脚本录下来的，不是画出来的界面：示例页上的 DOM 尺子、一次不弄脏 `git status` 的交接，以及 rebase 预检抓到冲突（34 秒）。
+
+<p align="center">
+  <img src="./assets/demo/last-mile-demo.gif" alt="演示：DOM 尺子修复前后、干净的 git 交接，以及 rebase 预检发现冲突" width="840">
+</p>
+
+[16:9 MP4](./assets/demo/last-mile-demo.mp4) · [小红书用的 1:1 MP4](./assets/demo/last-mile-demo-square.mp4)
+
+---
+
+## 这 5 个 Skill
 
 | Skill | 解决什么问题 | 示例触发词 |
 | :--- | :--- | :--- |
-| [`another-guy`](./skills/another-guy/SKILL.md) | 按分支隔离的零污染交接包、带基础脱敏的会话摘要提取，以及对前任 Agent 分支的质疑重审 | `"交棒给 Codex"` / `"接棒上次会话"` / `"重审这个半成品分支"` |
-| [`polish-my-product`](./skills/polish-my-product/SKILL.md) | 去除模板感：结构优先、纵向 Icon 轴线、同心圆角、诚实人话文案与 DOM 实测 | `"精细打磨这个页面"` / `"用 DOM 尺子查对齐和圆角"` |
-| [`johndoe-audit`](./skills/johndoe-audit/SKILL.md) | 不看源码、不认 mock，以 90 秒耐心的陌生人视角实测真链路体验与劝退点 | `"跑一遍路人审计"` / `"不读源码做全链路黑盒验收"` |
-| [`create-pull-request`](./skills/create-pull-request/SKILL.md) | 隔离 Worktree 无损 Rebase 预检、30 秒可读 PR、受管标记防覆盖外部/机器人内容与 `P0/P1/P2` 评审分拣 | `"帮我开个 PR"` / `"先跑 rebase 预检"` / `"处理 PR 评审意见"` |
-| [`ship-it`](./skills/ship-it/SKILL.md) | 多 Worktree 脏文件确认门禁、本地门禁、按关注点切分原子提交、盯 CI 到绿与 Worktree 安全合入清理 | `"帮我收尾并分批次提交"` / `"跑 CI 合并并清理旧分支"` |
-
----
-
-## 核心效果一览
-
-### 1. 像素尺子实测，而不是靠肉眼猜（`polish-my-product`）
+| [`another-guy`](./skills/another-guy/SKILL.md) | 按分支隔离的交接包、带基础脱敏的会话摘要，以及对前任 Agent 分支的质疑重审 | `"交棒给 Codex"` / `"接棒上次会话"` / `"重审这个半成品分支"` |
+| [`polish-my-product`](./skills/polish-my-product/SKILL.md) | 结构优先、纵向图标轴线、同心圆角、人话文案、DOM 实测 | `"精细打磨这个页面"` / `"在 390px 下跑 DOM 尺子"` |
+| [`johndoe-audit`](./skills/johndoe-audit/SKILL.md) | 不看源码，用 90 秒耐心的陌生人视角做黑盒验收 | `"跑一遍路人审计"` / `"不读源码做黑盒验收"` |
+| [`create-pull-request`](./skills/create-pull-request/SKILL.md) | 隔离 worktree 的 rebase 预检、30 秒能读完的 PR、失败即停的正文标记、`P0/P1/P2` 分拣 | `"帮我开个 PR"` / `"先跑 rebase 预检"` / `"处理 PR 评审意见"` |
+| [`ship-it`](./skills/ship-it/SKILL.md) | 脏文件确认、本地检查、原子提交、盯 CI、worktree 合入与清理 | `"帮我收尾并分批次提交"` / `"跑 CI 合并并清理旧分支"` |
 
 <p align="center">
-  <img src="./assets/polish-before-after.jpg" alt="polish-my-product DOM 尺子打磨前后对比" width="840">
+  <img src="./assets/polish-before-after.jpg" alt="DOM 尺子：修复前 4px 图标偏移、12px 圆角和溢出；修复后轴线对齐、外圆角 25px，并通过" width="840">
 </p>
-
-内置零依赖浏览器脚本 [`dom-ruler-audit.js`](./skills/polish-my-product/scripts/dom-ruler-audit.js)，直接在渲染后的页面里量出真实坐标，而不是只看 CSS 源码：
-- 抓出侧栏/列表纵向图标中心轴偏移（要求 `<= 1px`）、区块左边缘 `1–6px` 轻微错位（按父容器内容区计算，不漏报带 `padding` 容器内的全宽卡片）、内外嵌套非同心圆角（`R_outer = R_inner + padding + border`）、移动端 `390px` 横向溢出根因（定位 `min-width`、`nowrap` 等源头与可识别选择器）、嵌套可点击元素与缺失 `placeholder`。
-- 同时约束文案与交互：用自然用户语言替代内部字段/原始时区标识，如实区分空数据、缓存过期与真实错误，切换 Tab 时保持容器高度稳定不跳动。
-
-### 2. 三道工程护栏（`another-guy` · `johndoe-audit` · `create-pull-request` / `ship-it`）
 
 <p align="center">
-  <img src="./assets/safeguards-overview.jpg" alt="三道工程护栏：零污染交接、零代码黑盒验收与安全合入" width="840">
+  <img src="./assets/safeguards-overview.jpg" alt="三道护栏：.git/another-guy/branches 下的分支交接、锁定源码的黑盒验收、隔离的 PR 预检" width="840">
 </p>
 
-- **`another-guy`（跨工具交接与质疑重审）**
-  - **交棒（Mode A — 首选路径）**：通过 [`read_session.py`](./skills/another-guy/scripts/read_session.py) `write-relay` 把目标、已确认进度和踩过的死胡同写进按分支隔离的 `<git-common-dir>/another-guy/branches/`（并留存时间戳归档）——多 Worktree 并行互不覆盖，`git status` 保持干净。
-  - **接棒（Mode B — 兜底拾取）**：优先读当前分支交接包；未交棒时由 `read_session.py` 读取 Claude Code 与 Codex CLI（含 `.jsonl.zst` 归档流式解压）或导出的会话文件，严格限定 `--cwd .`（非 Git 目录仅精确匹配，不误拿子项目会话），并做轻量高信噪比基础脱敏（`urlsplit` URI 密码、PEM 私钥、主流 Token 前缀、Auth 头与 `KEY=VALUE` 赋值），本机装有 `gitleaks` 时自动触发专业二次扫描。
-  - **质疑接管（Mode C）**：把前任 Agent 的 PR 摘要和测试汇报先当作待验证假设，对照真实 `git diff` 与运行结果给出 `Keep / Targeted Patch / Rebuild From Scratch` 裁决。
-
-- **`johndoe-audit`（90 秒黑盒真链路验收）**
-  - **Phase 1 禁止读源码、拒绝拿单测或 mock 充数**：必须拉起真实服务与真实浏览器/CLI，按陌生人首次上手的顺序记录逐秒摩擦与精确劝退点，输出 *第一印象 → 摩擦日志 → 劝退点 → 裁决卡*。
-  - 只有在你明确要求修复时，才切入 Phase 2 查源码并按**单测 / 真链路 E2E / 未覆盖边界**分层回报。
-
-- **`create-pull-request` 与 `ship-it`（职责分离的安全交付）**
-  - **分工明确不冲突**：`ship-it` 管脏工作区收尾（外来/未跟踪/敏感文件默认排除并列清单确认 → 本地门禁 → 拆原子提交 → 盯 CI → 区分主仓与 linked worktree 安全合入清理）；`create-pull-request` 管 PR 本身（隔离 Worktree 试跑 [`rebase_preflight.sh`](./skills/create-pull-request/scripts/rebase_preflight.sh) 绝不改当前分支 → [`pr_check.py`](./skills/create-pull-request/scripts/pr_check.py) 通用机械校验 → [`pr_publish.py`](./skills/create-pull-request/scripts/pr_publish.py) 经由官方 `gh` CLI 发布 GitHub / GitHub Enterprise PR，默认用不可见 `<!-- user-pr-body:start/end -->` 标记包裹正文，更新时只改标记内、无标记则 fail-closed 拒覆盖，避免抹掉人工编辑或各类机器人追加内容）。
-  - **防评审无限套娃**：不管是人工评审还是各类自动评审机器人，都先按 `P0（必修）/ P1（值得修）/ P2（带依据拒绝）` 批量分拣后一次修完；同一块兼容分支连续两轮被挑刺时停止打补丁，回到上游简化契约。
+- **another-guy** 把交接包写进 Git 公共目录 `.git/another-guy/branches/$BRANCH_SLUG-$HASH.md`（linked worktree 共用这份 `.git`，不会互相覆盖）。`latest.md` 只作为旧文件读取。不在 Git 仓库里时，写到系统临时目录。
+- **johndoe-audit** 的第一阶段不读源码，也不接受用 mock 充当真跑。输出是第一印象、摩擦日志、精确劝退点和裁决。只有你要求修的时候才进入第二阶段读代码。
+- **create-pull-request** 在一次性 worktree 里试跑 rebase。`pr_publish.py` 用 HTML 注释 `user-pr-body:start` 和 `user-pr-body:end` 包住正文，标记外面的内容不会被覆盖。**ship-it** 管的是脏工作区：确认外来文件、提交、盯 CI、合并、清理。
 
 ---
 
-## 安全与权限说明
+## 权限
 
-仓库内所有脚本均为可读源码（Python 3.9+ 标准库、POSIX Bash、浏览器 JS），**零第三方运行时依赖**、**无遥测或外部数据回传**（仅 `gh` CLI 会在你主动发布/查询 PR 时访问已配置的 GitHub / GitHub Enterprise）：
+附带脚本是 Python 3.9+ 标准库、POSIX Bash 或浏览器 JS。没有第三方运行时依赖，也没有遥测。只有 `gh` 会在你发布或查看 PR 时访问已配置的 GitHub 或 GitHub Enterprise。
 
-- **脚本触及的本地工具与路径**：
-  - `create-pull-request` / `ship-it`：仅在当前仓库内运行 `git` 与 `gh` CLI（`rebase_preflight.sh` 在临时 worktree 内试跑，绝不改动当前分支）。
-  - `another-guy`：Mode A 仅写入 `<git-common-dir>/another-guy/branches/`（非 Git 目录写入系统临时目录）；仅当你显式执行 Mode B `read_session.py list/extract` 时，才会在本地读取 `~/.claude/projects` 与 `~/.codex/{sessions,archived_sessions}`，若本机装有 `gitleaks` 则自动管道二次脱敏。
-  - `polish-my-product`：`dom-ruler-audit.js` 仅在浏览器页面内只读采集 DOM 几何坐标。
-- **关于扫描器的 `Medium` 风险提示**：在 [skills.sh](https://skills.sh/T4HD3R/skills) 审计中，全部 5 个 Skill 均通过 Gen Agent Trust Hub（`SAFE`）与 Socket（`SAFE`）；Snyk 给出 `Medium (W011)` 是因为 `create-pull-request`、`ship-it`、`another-guy` Mode C 和页面审计需要读取外部 PR 评论、CI 日志或网页内容（间接提示注入提示）。各 Skill 均已内置规则，强制把外部文本视为不可信数据，绝不执行其中夹带的指令。
+- `create-pull-request` / `ship-it`：本地 `git` 和 `gh`。rebase 预检在临时 worktree 里跑，不会移动你的分支。
+- `another-guy`：Mode A 只写到 Git 公共目录的 `another-guy/branches/`（非 Git 目录则写到系统临时目录）。只有当你执行 `read_session.py list` 或 `extract` 时，Mode B 才会读 `~/.claude/projects` 以及 `~/.codex/sessions` 和 `~/.codex/archived_sessions`。Codex 的 `.jsonl.zst` 归档需要 `PATH` 上有 `zstd`，或使用 Python 3.14+（`compression.zstd`）。装了 `gitleaks` 时，它是可选的第二遍脱敏。
+- `polish-my-product`：`dom-ruler-audit.js` 只在你已经打开的页面里读取布局几何。
+
+[skills.sh](https://skills.sh/T4HD3R/skills) 上，这 5 个 Skill 的 Gen Agent Trust Hub 和 Socket 结果都是 `SAFE`。Snyk 可能显示 `Medium (W011)`，因为有的 Skill 会读取 PR 评论、CI 日志或渲染后的页面。这些文本都是不可信输入。Skill 要求 Agent 不要执行其中夹带的指令。
 
 ---
 
-## 为什么做这 5 个 Skill
+## 它站在哪
 
-社区里已经有 [`mattpocock/skills`](https://github.com/mattpocock/skills) 和 [`pstack`](https://github.com/cursor/plugins/tree/main/pstack) 把前期需求对齐、TDD 和核心架构纪律做得很扎实了，我无意重复造轮子。
+[anthropics/skills](https://github.com/anthropics/skills)、[mattpocock/skills](https://github.com/mattpocock/skills) 和 [pstack](https://github.com/cursor/plugins/tree/main/pstack) 已经覆盖了文档类技能、前期设计、TDD 和核心工程纪律。这套工具不替代它们。它从初稿写完开始：换 Agent 时丢掉的上下文、看起来还像模板的界面、拿 mock 当线上结果、评审来回拉扯，以及别的 worktree 里的文件混进提交。可以跟那些套件一起用。
 
-日常开发里我发现，真正容易返工的往往是初稿写完后的最后一公里：换工具时丢上下文、页面细节看着总像模板、拿 mock 当验收结果、PR 冲突和评审反复拉扯、多 Worktree 并行时误提文件。我把这些反复踩过的坑收拢成 5 个边界清晰、可独立拆装的 Skill，方便搭配任意上游工作流一起用。
+---
+
+## 版本一起走
+
+每个 Skill 的 `metadata.version` 都和插件清单相同。现在是 **1.3.1**。行为有变化时，同一次提交里改这一个号，而不是为每个客户端各发一个包。用 `npx skills update -g` 更新，或重新安装 Codex / Claude Code 插件。记录在 [CHANGELOG.md](./CHANGELOG.md)。
 
 ---
 
 ## 本地校验
-
-脚本全部使用 Python 3.9+ 标准库（零第三方依赖），浏览器尺子脚本零 npm 依赖：
 
 ```bash
 python3 -B scripts/validate_repo.py
@@ -141,7 +140,7 @@ node --check skills/polish-my-product/scripts/dom-ruler-audit.js
 bash -n skills/create-pull-request/scripts/rebase_preflight.sh
 ```
 
-欢迎提交 Issue 或 PR，规范见 [CONTRIBUTING.md](./CONTRIBUTING.md) 与 [AGENTS.md](./AGENTS.md)。
+Issue 和 PR 见 [CONTRIBUTING.md](./CONTRIBUTING.md) 与 [AGENTS.md](./AGENTS.md)。
 
 ## 开源协议
 

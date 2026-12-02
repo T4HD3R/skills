@@ -4,6 +4,11 @@
  * Evaluates live rendered coordinates (not CSS source) inside Playwright
  * `page.evaluate(...)`, Chrome DevTools, Puppeteer, or browser DevTools console.
  *
+ * `overflowReason` explains a horizontal-overflow failure. When the document
+ * is wider than the viewport but no element border box crosses the edge,
+ * `overflowingElements` is empty and `overflowReason` says so in plain text.
+ * Child boxes dragged along by an overflowing parent are omitted.
+ *
  * Tab-switch layout-jump helper (run around a tab click):
  *   const el = document.querySelector('[data-hero-stage]') || document.querySelector('[role="tabpanel"]')?.parentElement;
  *   const hBefore = el?.getBoundingClientRect().height;
@@ -159,46 +164,117 @@
   }
 
   const overflowingElements = [];
+  // Set whenever the document is wider than the viewport, including the case where
+  // no element's border box crosses the edge (scrollWidth 400 vs viewport 390).
+  let overflowReason = "";
   if (hasHorizontalOverflow) {
     const rawOverflow = [];
-    for (const el of document.querySelectorAll("body *")) {
+    const scanNodes = [];
+    if (document.documentElement) scanNodes.push(document.documentElement);
+    if (document.body) scanNodes.push(document.body);
+    for (const el of document.querySelectorAll("body *")) scanNodes.push(el);
+
+    for (const el of scanNodes) {
       if (!isVisible(el) || isClippedHorizontally(el)) continue;
       const r = el.getBoundingClientRect();
-      if (r.right > vw + 1.5 || r.left < -1.5) {
-        const { causes, minW } = inspectOverflowCauses(el, r);
-        rawOverflow.push({ el, rect: r, causes, minW });
+      const s = window.getComputedStyle(el);
+      const marginLeft = parseFloat(s.marginLeft) || 0;
+      const marginRight = parseFloat(s.marginRight) || 0;
+      const marginBoxLeft = r.left - marginLeft;
+      const marginBoxRight = r.right + marginRight;
+      const borderOverflows = r.right > vw + 1.5 || r.left < -1.5;
+      const marginOverflows = marginBoxRight > vw + 1.5 || marginBoxLeft < -1.5;
+      if (!borderOverflows && !marginOverflows) continue;
+      const { causes, minW } = inspectOverflowCauses(el, r);
+      if (!borderOverflows && marginRight > 0 && marginBoxRight > vw + 1.5) {
+        causes.push(`margin-right: ${Math.round(marginRight)}px`);
       }
+      if (!borderOverflows && marginLeft > 0 && marginBoxLeft < -1.5) {
+        causes.push(`margin-left: ${Math.round(marginLeft)}px`);
+      }
+      rawOverflow.push({ el, rect: r, causes, minW });
     }
-    const rawSet = new Set(rawOverflow.map((item) => item.el));
-    const rootCauseSet = new Set(rawOverflow.filter((item) => item.causes.length > 0).map((item) => item.el));
-    const filtered = rawOverflow.filter((item) => {
-      if (item.causes.length > 0) {
-        return true;
+
+    // Explanatory causes name a layout rule. A bare `width:` is weak: leaves inside a
+    // wide parent all receive one, and listing every one of them is noise.
+    const EXPLANATORY_PREFIXES = ["min-width", "white-space", "wide <", "inline width", "scrollWidth", "margin-"];
+    function explanatoryKinds(item) {
+      const kinds = new Set();
+      for (const cause of item.causes) {
+        const hit = EXPLANATORY_PREFIXES.find((prefix) => cause.startsWith(prefix));
+        if (hit) kinds.add(hit);
       }
-      // Drop passive wrapper shells when a descendant also overflows, and drop passive children
-      // whose ancestor already explains the overflow (e.g. rows inside a `min-width: 640px` table).
-      const hasOverflowDescendant = rawOverflow.some((other) => other.el !== item.el && item.el.contains(other.el));
-      if (hasOverflowDescendant) return false;
+      return kinds;
+    }
+    function containedBy(inner, outer) {
+      return inner.rect.right <= outer.rect.right + 1.5 && inner.rect.left >= outer.rect.left - 1.5;
+    }
+    function coveringAncestors(item) {
+      const found = [];
       let anc = item.el.parentElement;
-      while (anc && anc !== document.body) {
-        if (rootCauseSet.has(anc)) return false;
+      while (anc) {
+        const hit = rawOverflow.find((other) => other.el === anc);
+        if (hit && containedBy(item, hit)) found.push(hit);
         anc = anc.parentElement;
       }
-      return rawSet.has(item.el);
+      return found;
+    }
+    const isDocBox = (el) => el === document.documentElement || el === document.body;
+    const filtered = rawOverflow.filter((item) => {
+      // html/body usually stretch to fit a descendant. Report the descendant, not the document box.
+      if (isDocBox(item.el) && rawOverflow.some((other) => !isDocBox(other.el) && item.el.contains(other.el))) {
+        return false;
+      }
+      const mine = explanatoryKinds(item);
+      // Drop a box that sits entirely inside an overflowing ancestor which already
+      // explains every layout cause this box has (children dragged along for the ride).
+      const covered = coveringAncestors(item).some((anc) => {
+        const theirs = explanatoryKinds(anc);
+        for (const kind of mine) {
+          if (!theirs.has(kind)) return false;
+        }
+        return true;
+      });
+      if (covered) return false;
+      // Drop a stretched shell when a descendant has the real rule (min-width, nowrap, ...).
+      if (mine.size === 0) {
+        const hasExplainedDescendant = rawOverflow.some(
+          (other) => other.el !== item.el && item.el.contains(other.el) && explanatoryKinds(other).size > 0
+        );
+        if (hasExplainedDescendant) return false;
+      }
+      return true;
     });
-    filtered.sort((a, b) => (b.causes.length > 0 ? 1 : 0) - (a.causes.length > 0 ? 1 : 0) || b.rect.right - a.rect.right);
+    filtered.sort((a, b) => explanatoryKinds(b).size - explanatoryKinds(a).size || b.rect.right - a.rect.right);
     for (const item of filtered.slice(0, 15)) {
+      let causes = item.causes;
+      if (causes.length === 0 && item.rect.width > vw + 1) {
+        causes = [`width: ${Math.round(item.rect.width)}px`];
+      }
       const entry = {
         selector: selectorOf(item.el),
         left: Math.round(item.rect.left * 10) / 10,
         right: Math.round(item.rect.right * 10) / 10,
         width: Math.round(item.rect.width * 10) / 10,
-        causes: item.causes.length > 0 ? item.causes : ["exceeds viewport"],
+        causes: causes.length > 0 ? causes : ["exceeds viewport"],
       };
       if (item.minW !== null) entry.minWidth = item.minW;
       const snippet = textSnippetOf(item.el);
       if (snippet) entry.text = snippet;
       overflowingElements.push(entry);
+    }
+
+    const deltaPx = Math.round((docScrollWidth - vw) * 10) / 10;
+    if (overflowingElements.length === 0) {
+      overflowReason =
+        `Document scrollWidth is ${Math.round(docScrollWidth)}px, ${deltaPx}px past the ${Math.round(vw)}px viewport, ` +
+        "but no visible element's border box crosses that edge, so overflowingElements is empty. " +
+        "The extra width sits on the document itself (often a scrollbar gutter, a ::before/::after box, or margin on html/body).";
+    } else {
+      const top = overflowingElements[0];
+      overflowReason =
+        `${overflowingElements.length} element(s) extend past the ${Math.round(vw)}px viewport ` +
+        `(scrollWidth ${Math.round(docScrollWidth)}px, +${deltaPx}px). First: ${top.selector} (${top.causes.join(", ")}).`;
     }
   }
 
@@ -557,6 +633,7 @@
     blockingFailureCount,
     advisoryWarningCount,
     pass: blockingFailureCount === 0,
+    overflowReason,
     overflowingElements,
     verticalIconAxes,
     leadingEdgeNearMisses: leadingEdgeNearMisses.slice(0, 15),

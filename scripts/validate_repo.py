@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-SKILL_DIR_REF_RE = re.compile(r"<skill-dir>/([A-Za-z0-9._-]+/[A-Za-z0-9._/-]+)")
+SKILL_DIR_REF_RE = re.compile(r"\$SKILL_DIR/([A-Za-z0-9._-]+/[A-Za-z0-9._/-]+)")
 MD_REL_LINK_RE = re.compile(r"!?\[[^\]]*\]\(\./([^)#\s]+)")
 HTML_REL_SRC_RE = re.compile(r"""(?:src|srcset)=["'](?:\./)?(assets/[^"'\s?#]+)["']""")
 
@@ -238,7 +238,7 @@ def validate_repo(repo_root: Path) -> list[str]:
                 continue
             target = sdir / ref
             if not target.exists():
-                errors.append(f"skills/{name}/SKILL.md: broken <skill-dir> reference '{ref}'.")
+                errors.append(f"skills/{name}/SKILL.md: broken $SKILL_DIR reference '{ref}'.")
         for ref in MD_REL_LINK_RE.findall(text):
             if ref.endswith("/"):
                 continue

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Hero workflow</title>
+  <style>
+    :root {
+      --bg: #f3f1eb;
+      --ink: #1c1917;
+      --muted: #78716c;
+      --line: #e5e1d8;
+      --sky: #d7e4f6;
+      --blush: #f6ddd4;
+      --leaf: #dcead8;
+      --sand: #f6e7cf;
+      --dot: #f0a36b;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; width: 1376px; height: 768px; overflow: hidden; background: var(--bg); }
+    body {
+      font-family: Inter, "Segoe UI", sans-serif;
+      color: var(--ink);
+      padding: 36px;
+    }
+    .grid {
+      height: 100%;
+      display: grid;
+      grid-template-columns: 1.28fr 1fr 1fr;
+      grid-template-rows: 1fr 1fr;
+      gap: 18px;
+    }
+    .card {
+      background: #fff;
+      border: 1px solid var(--line);
+      border-radius: 28px;
+      box-shadow: 0 1px 0 rgba(28, 25, 23, 0.03);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 22px 24px 26px;
+      position: relative;
+    }
+    .hero {
+      align-items: flex-start;
+      text-align: left;
+      justify-content: flex-end;
+      padding: 32px 36px 34px;
+      background: #f7f6f2;
+    }
+    .meter { width: 100%; display: flex; align-items: center; gap: 12px; margin-bottom: auto; }
+    .track { flex: 1; height: 14px; background: #eceae4; border-radius: 999px; position: relative; overflow: hidden; }
+    .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 78%; background: #1c1917; border-radius: 999px; }
+    .pct { font-size: 15px; font-weight: 650; letter-spacing: -0.02em; }
+    .pct.dim { color: #a8a29e; font-weight: 600; }
+    h1 { font-size: 54px; line-height: 0.98; letter-spacing: -0.045em; margin: 28px 0 14px; font-weight: 760; }
+    .lede { margin: 0; color: var(--muted); font-size: 20px; letter-spacing: -0.02em; }
+    .blob { position: absolute; border-radius: 999px; }
+    .ico { width: 112px; height: 88px; margin-bottom: 14px; }
+    .name { font-size: 26px; font-weight: 740; letter-spacing: -0.04em; }
+    .role { margin-top: 4px; color: var(--muted); font-size: 18px; letter-spacing: -0.02em; }
+    svg.art { width: 112px; height: 88px; }
+  </style>
+</head>
+<body>
+  <div class="grid">
+    <section class="card hero">
+      <div class="meter">
+        <span class="pct dim">80%</span>
+        <div class="track"><div class="fill"></div></div>
+        <span class="pct">100%</span>
+      </div>
+      <h1>The Last-Mile<br>Shipping Kit</h1>
+      <p class="lede">Five focused skills from first draft to clean merge.</p>
+    </section>
+
+    <section class="card">
+      <span class="blob" style="width:42px;height:42px;background:var(--sky);right:78px;top:118px;"></span>
+      <svg class="art" viewBox="0 0 112 88" fill="none" stroke="#1c1917" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M18 48c8-2 14-10 18-16l8 6c-2 10-8 18-16 22"/>
+        <path d="M28 36l10 8"/>
+        <path d="M62 34c6 2 14 8 18 16l-10 6c-6-8-12-12-18-14"/>
+        <path d="M70 46l8 6"/>
+        <path d="M34 58c10 8 28 8 40-2"/>
+      </svg>
+      <div class="name">another-guy</div>
+      <div class="role">Handoff &amp; Audit</div>
+    </section>
+
+    <section class="card">
+      <span class="blob" style="width:18px;height:18px;background:var(--dot);right:86px;top:78px;"></span>
+      <svg class="art" viewBox="0 0 112 88" fill="none" stroke="#1c1917" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M22 62 L58 22 L70 34 L34 74 Z"/>
+        <path d="M22 62 L34 74"/>
+        <path d="M18 78h76"/>
+        <path d="M24 78v-6M36 78v-6M48 78v-6M60 78v-6M72 78v-6M84 78v-6"/>
+        <rect x="74" y="28" width="16" height="12" rx="2"/>
+      </svg>
+      <div class="name">polish-my-product</div>
+      <div class="role">Optical UI Polish</div>
+    </section>
+
+    <section class="card">
+      <span class="blob" style="width:16px;height:16px;background:#f0b4a8;right:92px;top:70px;"></span>
+      <svg class="art" viewBox="0 0 112 88" fill="none" stroke="#1c1917" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="34" cy="28" r="10"/>
+        <path d="M18 62c2-12 8-16 16-16s14 4 16 16"/>
+        <circle cx="78" cy="30" r="9"/>
+        <path d="M78 39v8"/>
+        <path d="M74 43h8"/>
+        <rect x="62" y="52" width="28" height="20" rx="3"/>
+        <path d="M68 52v-4h16v4"/>
+      </svg>
+      <div class="name">johndoe-audit</div>
+      <div class="role">90s Black-Box Test</div>
+    </section>
+
+    <section class="card">
+      <span class="blob" style="width:28px;height:28px;background:#ddd4f3;right:70px;top:96px;"></span>
+      <svg class="art" viewBox="0 0 112 88" fill="none" stroke="#1c1917" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="34" y="16" width="44" height="56" rx="6"/>
+        <path d="M34 28h44"/>
+        <path d="M46 22h4M56 22h4"/>
+        <path d="M48 42h16M48 52h12"/>
+        <path d="M46 62l4 4 8-8"/>
+        <path d="M78 48c8 2 14 8 16 14-8 2-16-2-20-8"/>
+      </svg>
+      <div class="name">create-pull-request</div>
+      <div class="role">Safe PR &amp; Triage</div>
+    </section>
+
+    <section class="card">
+      <span class="blob" style="width:16px;height:16px;background:#b7d7b4;right:78px;top:64px;"></span>
+      <svg class="art" viewBox="0 0 112 88" fill="none" stroke="#1c1917" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M18 58c18-6 28-20 34-32l10 8c-8 16-16 28-28 34z"/>
+        <path d="M52 26l10 8"/>
+        <rect x="70" y="40" width="22" height="16" rx="2"/>
+        <path d="M74 48h14"/>
+        <path d="M22 66h62" />
+        <path d="M76 66l6-6M76 66l6 6"/>
+      </svg>
+      <div class="name">ship-it</div>
+      <div class="role">Atomic Merge</div>
+    </section>
+  </div>
+</body>
+</html>
