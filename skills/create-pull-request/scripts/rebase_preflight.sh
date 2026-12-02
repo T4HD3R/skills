@@ -152,14 +152,14 @@ if [ "$rebase_status" -eq 0 ]; then
   exit 0
 fi
 
-conflicts=$(git -C "$tmpdir" diff --name-only --diff-filter=U 2>/dev/null || true)
+conflicts=$(git -C "$tmpdir" -c core.quotePath=false diff --name-only --diff-filter=U 2>/dev/null || true)
 if [ -n "$conflicts" ]; then
   echo "Status: conflicts detected"
   echo
   echo "Conflicting files:"
   while IFS= read -r path; do
     [ -z "$path" ] && continue
-    code=$(git -C "$tmpdir" status --porcelain=v1 -- "$path" | awk 'NR==1 {print $1}')
+    code=$(git -C "$tmpdir" -c core.quotePath=false status --porcelain=v1 -- "$path" | awk 'NR==1 {print $1}')
     case "$code" in
       UU) label="both modified" ;;
       AA) label="both added" ;;

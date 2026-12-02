@@ -25,7 +25,7 @@ Detailed PR examples and conflict/triage templates live in `<skill-dir>/referenc
 
 ## Rules
 
-1. **Preserve bot sections fail-closed**: Update existing PRs through `<skill-dir>/scripts/pr_publish.py`. It fetches the live body and aborts instead of overwriting if automated review bot boundaries cannot be located safely.
+1. **Preserve bot sections fail-closed**: Update existing PRs through `<skill-dir>/scripts/pr_publish.py`. It fetches the live body, preserves explicit `<!-- user-pr-body:start/end -->` markers and recognized review bot blocks (Qodo PR-Agent, CodeRabbit, etc.), and aborts instead of overwriting if recognized bot boundaries cannot be located safely (run `--dry-run` first when a PR is managed by another bot).
 2. **Never auto-resolve conflicts**: Never run `git rebase --continue`, `--skip`, or `git checkout --ours/--theirs`. Report conflicts with commit dates, authors, and subjects (no bare SHAs) and wait for user choice.
 3. **Confirm before history rewrites**: Ask before rewriting pushed history; push only with `--force-with-lease`, never `--force`.
 4. **Honest verification**: Separate live runtime/E2E proof from unit/static checks. Use `--draft` if required checks are missing.
