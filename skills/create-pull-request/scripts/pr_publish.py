@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Create or update a GitHub (or GitHub Enterprise) Pull Request via `gh` CLI while preserving bot-generated sections fail-closed.
+"""Create or update a GitHub (or GitHub Enterprise) Pull Request via `gh` CLI while preserving recognized bot-generated sections fail-closed.
+
+Preserves explicit `<!-- user-pr-body:start -->` / `<!-- user-pr-body:end -->` markers and
+recognized automated review bot blocks (Qodo PR-Agent, CodeRabbit, etc.); run `--dry-run`
+first when updating PRs edited by other review bots.
 
 Usage:
   python3 -B pr_publish.py --base main --head feat/foo --title-file path/to/t.txt --body-file path/to/b.md
@@ -16,6 +20,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -68,9 +73,14 @@ def merge_pr_body(existing_body: str, new_user_body: str) -> str:
     existing = existing_body or ""
     cleaned_new = new_user_body.strip()
 
-    if USER_MARKER_START in existing and USER_MARKER_END in existing:
-        start_idx = existing.index(USER_MARKER_START) + len(USER_MARKER_START)
-        end_idx = existing.index(USER_MARKER_END, start_idx)
+    if USER_MARKER_START in existing or USER_MARKER_END in existing:
+        start_pos = existing.find(USER_MARKER_START)
+        if start_pos == -1:
+            raise ValueError("Malformed PR body markers: found end marker without start marker; aborted overwrite.")
+        start_idx = start_pos + len(USER_MARKER_START)
+        end_idx = existing.find(USER_MARKER_END, start_idx)
+        if end_idx == -1:
+            raise ValueError("Malformed PR body markers: missing or misordered end marker; aborted overwrite.")
         return existing[:start_idx] + "\n" + cleaned_new + "\n" + existing[end_idx:]
 
     has_pr_agent_marker = PR_AGENT_MARKER in existing
@@ -98,6 +108,38 @@ def _has_bot_sections(body: str) -> bool:
     return PR_AGENT_MARKER in body or bool(BOT_TAIL_RE.search(body))
 
 
+def _resolve_ssh_hostname(alias: str) -> str:
+    """Resolve an SSH config Host alias (e.g. `github-work` -> `github.com`) via `ssh -G`."""
+    if not alias or alias.startswith("-"):
+        return alias
+    ssh_bin = shutil.which("ssh")
+    if not ssh_bin:
+        return alias
+    try:
+        proc = subprocess.run(
+            [ssh_bin, "-G", alias],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2,
+        )
+    except Exception:
+        return alias
+    if proc.returncode != 0:
+        return alias
+    for line in proc.stdout.splitlines():
+        if line.lower().startswith("hostname "):
+            resolved = line.split(None, 1)[1].strip().lower()
+            if resolved:
+                return resolved
+    return alias
+
+
+def _is_supported_github_host(bare_host: str, gh_host: str) -> bool:
+    return bare_host == "github.com" or bare_host.endswith(".github.com") or bool(gh_host and bare_host == gh_host)
+
+
 def parse_remote_url(
     remote_url: str,
     hostname_override: str = "",
@@ -107,9 +149,11 @@ def parse_remote_url(
     scheme = ""
     host = ""
     path = ""
+    is_ssh = False
 
     if url.startswith(("http://", "https://", "ssh://")):
         parsed = urllib.parse.urlparse(url)
+        is_ssh = parsed.scheme == "ssh"
         scheme = parsed.scheme if parsed.scheme in ("http", "https") else ""
         host = parsed.hostname or ""
         if parsed.port and parsed.scheme in ("http", "https"):
@@ -120,6 +164,7 @@ def parse_remote_url(
         m = re.match(r"^(?:[^@]+@)?([^:]+):(.+)$", url)
         if not m:
             raise ValueError(f"Unable to parse git remote URL: {remote_url}")
+        is_ssh = True
         host, path = m.group(1), m.group(2).lstrip("/")
 
     if path.endswith(".git"):
@@ -132,10 +177,16 @@ def parse_remote_url(
     bare_host = host.lower().split(":")[0]
     gh_host = _extract_hostname(hostname_override) or _extract_hostname(os.environ.get("GH_HOST", ""))
 
-    if bare_host == "github.com" or bare_host.endswith(".github.com") or (gh_host and bare_host == gh_host):
+    resolved_host = bare_host
+    if not _is_supported_github_host(resolved_host, gh_host) and is_ssh:
+        candidate = _resolve_ssh_hostname(bare_host)
+        if _is_supported_github_host(candidate, gh_host):
+            resolved_host = candidate
+
+    if _is_supported_github_host(resolved_host, gh_host):
         return {
             "platform": "github",
-            "host": bare_host,
+            "host": resolved_host,
             "owner": owner,
             "repo": repo,
             "scheme": scheme,
@@ -144,7 +195,8 @@ def parse_remote_url(
     raise ValueError(
         f"Unsupported or unconfigured git host '{bare_host}'. "
         "This publisher targets GitHub / GitHub Enterprise via `gh` CLI; "
-        "for GitHub Enterprise, set GH_HOST or pass --hostname matching the remote host."
+        "for GitHub Enterprise, set GH_HOST or pass --hostname matching the remote host "
+        "(SSH config Host aliases are resolved automatically via `ssh -G`)."
     )
 
 
@@ -195,11 +247,12 @@ def publish_github(
     check_only: bool,
 ) -> dict[str, Any]:
     host = info.get("host", "")
+    repo_ref = f"{info['owner']}/{info['repo']}"
     auth = run_gh(["auth", "status"], repo_dir, host=host)
     if auth.returncode != 0:
         raise RuntimeError(f"gh is not authenticated or unavailable: {(auth.stderr or auth.stdout).strip()}")
 
-    view = run_gh(["pr", "view", head, "--json", "number,url,state,title,body"], repo_dir, host=host)
+    view = run_gh(["pr", "view", head, "-R", repo_ref, "--json", "number,url,state,title,body"], repo_dir, host=host)
     existing: dict[str, Any] | None = None
     if view.returncode == 0 and view.stdout.strip():
         data = json.loads(view.stdout)
@@ -212,7 +265,7 @@ def publish_github(
         return {
             "platform": "github",
             "host": host,
-            "repo": f"{info['owner']}/{info['repo']}",
+            "repo": repo_ref,
             "existing_pr": (
                 {"number": existing["number"], "url": existing["url"], "title": existing["title"]}
                 if existing
@@ -235,7 +288,7 @@ def publish_github(
         tmp_body = _write_temp_utf8(merged_body)
         try:
             edit = run_gh(
-                ["pr", "edit", str(existing["number"]), "--title", title, "--body-file", str(tmp_body)],
+                ["pr", "edit", str(existing["number"]), "-R", repo_ref, "--title", title, "--body-file", str(tmp_body)],
                 repo_dir,
                 host=host,
             )
@@ -265,7 +318,7 @@ def publish_github(
 
     tmp_body = _write_temp_utf8(body.strip())
     try:
-        cmd = ["pr", "create", "--base", base, "--head", head, "--title", title, "--body-file", str(tmp_body)]
+        cmd = ["pr", "create", "-R", repo_ref, "--base", base, "--head", head, "--title", title, "--body-file", str(tmp_body)]
         if draft:
             cmd.append("--draft")
         create = run_gh(cmd, repo_dir, host=host)
